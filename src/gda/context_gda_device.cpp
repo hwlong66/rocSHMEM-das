@@ -389,7 +389,9 @@ __device__ void GDAContext::putmem_nbi_wave_dp(void *dest, const void *source,
   //   return;
   // }
   if (is_thread_zero_in_wave()) {
-     qps[qp_idx].put_nbi_dp(get_remote_ptr(dest, pe), source, nelems);
+     qps[qp_idx].post_wqe_rma_dp_single_lane(static_cast<int32_t>(nelems),
+        reinterpret_cast<uintptr_t>(source), reinterpret_cast<uintptr_t>(get_remote_ptr(dest, pe)),
+        gda_op_rdma_write);
   }
 }
 

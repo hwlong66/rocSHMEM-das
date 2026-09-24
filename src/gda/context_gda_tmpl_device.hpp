@@ -25,8 +25,6 @@
 #ifndef LIBRARY_SRC_GDA_CONTEXT_TMPL_DEVICE_HPP_
 #define LIBRARY_SRC_GDA_CONTEXT_TMPL_DEVICE_HPP_
 
-#include "device_arch.hpp"
-
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
 #include "rocshmem/rocshmem.hpp"
 #include "constmem.hpp"
@@ -36,7 +34,7 @@
 #include "tile_memcpy_device.hpp"
 #include "context_gda_device.hpp"
 #include "gda_team.hpp"
-#include "queue_pair.hpp"
+#include "queue_pair_provider.hpp"
 #include "rocshmem_calc.hpp"
 #include "backend_gda.hpp"
 
@@ -105,17 +103,16 @@ __device__ void GDAContext::amo_add(void *dst, T value, int pe) {
     ipcImpl_.ipcAMOAdd(reinterpret_cast<T *>(get_local_ptr(dst, local_pe)), value);
     return;
   }
-  
+
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
-  auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
   bool need_turn {true};
   uint64_t turns = __ballot(need_turn);
   while (turns) {
     uint8_t lane = __ffsll((unsigned long long)turns) - 1;
     int pe_turn = __shfl(pe, lane);
     if (pe_turn == pe) {
-      qps[qp_index].atomic_add(reinterpret_cast<void *>(raddr), rkey, value, wf_info);
+      qps[qp_index].atomic_add(dst, value, wf_info);
       need_turn = false;
     }
     turns = __ballot(need_turn);
@@ -137,7 +134,8 @@ __device__ void GDAContext::amo_add_dp(void *dst, T value, int qp_idx, int pe) {
     uint8_t lane = __ffsll((unsigned long long)turns) - 1;  // 返回 x 中最低位 1 的位置（从 1 开始计数）。
     int pe_turn = __shfl(pe, lane);  // 广播到整个 warp 
     if (pe_turn == pe) {
-      qps[qp_idx].atomic_nofetch_dp(get_remote_ptr(dst, pe), value, 0, pe);
+      qps[qp_idx].post_wqe_amo_dp_single_lane(sizeof(int64_t),
+          reinterpret_cast<uintptr_t>(get_remote_ptr(dst, pe)), gda_op_atomic_fa, value, 0, false);
       need_turn = false;
     }
     turns = __ballot(need_turn);
@@ -162,7 +160,6 @@ __device__ T GDAContext::amo_swap(void *dst, T value, int pe) {
 
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
-  auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
   bool need_turn {true};
   uint64_t turns = __ballot(need_turn);
   T cond = 0;
@@ -175,8 +172,8 @@ __device__ T GDAContext::amo_swap(void *dst, T value, int pe) {
        * The compare-and-swap loop will execute at least twice if wrong.
        * It may run additional times if contention on memory location.
        */
-      while (wf_info.update(pe), (ret_val = qps[qp_index].atomic_cas(
-             reinterpret_cast<void *>(raddr), rkey, value, cond, wf_info)) != cond) {
+      while (wf_info.update(pe), (ret_val = qps[qp_index].atomic_compare_swap(
+             dst, cond, value, wf_info)) != cond) {
         cond = ret_val;
       }
       need_turn = false;
@@ -199,7 +196,6 @@ __device__ T GDAContext::amo_fetch_and(void *dst, T value, int pe) {
   
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
-  auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
   bool need_turn {true};
   uint64_t turns = __ballot(need_turn);
   T cond = 0;
@@ -208,8 +204,8 @@ __device__ T GDAContext::amo_fetch_and(void *dst, T value, int pe) {
     uint8_t lane = __ffsll((unsigned long long)turns) - 1;
     int pe_turn = __shfl(pe, lane);
     if (pe_turn == pe) {
-      while (wf_info.update(pe), (ret_val = qps[qp_index].atomic_cas(
-             reinterpret_cast<void *>(raddr), rkey, desired_val, cond, wf_info)) != cond) {
+      while (wf_info.update(pe), (ret_val = qps[qp_index].atomic_compare_swap(
+             dst, cond, desired_val, wf_info)) != cond) {
         cond = ret_val;
         desired_val = ret_val & value;
       }
@@ -238,7 +234,6 @@ __device__ T GDAContext::amo_fetch_or(void *dst, T value, int pe) {
 
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
-  auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
   bool need_turn {true};
   uint64_t turns = __ballot(need_turn);
   T cond = 0;
@@ -247,8 +242,8 @@ __device__ T GDAContext::amo_fetch_or(void *dst, T value, int pe) {
     uint8_t lane = __ffsll((unsigned long long)turns) - 1;
     int pe_turn = __shfl(pe, lane);
     if (pe_turn == pe) {
-      while (wf_info.update(pe), (ret_val = qps[qp_index].atomic_cas(
-             reinterpret_cast<void *>(raddr), rkey, desired_val, cond, wf_info)) != cond) {
+      while (wf_info.update(pe), (ret_val = qps[qp_index].atomic_compare_swap(
+             dst, cond, desired_val, wf_info)) != cond) {
         cond = ret_val;
         desired_val = ret_val | value;
       }
@@ -277,7 +272,6 @@ __device__ T GDAContext::amo_fetch_xor(void *dst, T value, int pe) {
   
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
-  auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
   bool need_turn {true};
   uint64_t turns = __ballot(need_turn);
   T cond = 0;
@@ -286,8 +280,8 @@ __device__ T GDAContext::amo_fetch_xor(void *dst, T value, int pe) {
     uint8_t lane = __ffsll((unsigned long long)turns) - 1;
     int pe_turn = __shfl(pe, lane);
     if (pe_turn == pe) {
-      while (wf_info.update(pe), (ret_val = qps[qp_index].atomic_cas(
-             reinterpret_cast<void *>(raddr), rkey, desired_val, cond, wf_info)) != cond) {
+      while (wf_info.update(pe), (ret_val = qps[qp_index].atomic_compare_swap(
+             dst, cond, desired_val, wf_info)) != cond) {
         cond = ret_val;
         desired_val = ret_val ^ value;
       }
@@ -315,14 +309,13 @@ __device__ void GDAContext::amo_cas(void *dst, T value, T cond, int pe) {
   
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
-  auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
   bool need_turn {true};
   uint64_t turns = __ballot(need_turn);
   while (turns) {
     uint8_t lane = __ffsll((unsigned long long)turns) - 1;
     int pe_turn = __shfl(pe, lane);
     if (pe_turn == pe) {
-      qps[qp_index].atomic_cas_nofetch(reinterpret_cast<void *>(raddr), rkey, value, cond, wf_info);
+      qps[qp_index].atomic_compare_swap_nofetch(dst, cond, value, wf_info);
       need_turn = false;
     }
     turns = __ballot(need_turn);
@@ -342,14 +335,13 @@ __device__ T GDAContext::amo_fetch_add(void *dst, T value, int pe) {
 
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
-  auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
   bool need_turn {true};
   uint64_t turns = __ballot(need_turn);
   while (turns) {
     uint8_t lane = __ffsll((unsigned long long)turns) - 1;
     int pe_turn = __shfl(pe, lane);
     if (pe_turn == pe) {
-      ret_val =  qps[qp_index].atomic_fetch_add(reinterpret_cast<void *>(raddr), rkey, value, wf_info);
+      ret_val =  qps[qp_index].atomic_fetch_add(dst, value, wf_info);
       need_turn = false;
     }
     turns = __ballot(need_turn);
@@ -370,14 +362,13 @@ __device__ T GDAContext::amo_fetch_cas(void *dst, T value, T cond, int pe) {
   
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
-  auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
   bool need_turn {true};
   uint64_t turns = __ballot(need_turn);
   while (turns) {
     uint8_t lane = __ffsll((unsigned long long)turns) - 1;
     int pe_turn = __shfl(pe, lane);
     if (pe_turn == pe) {
-      ret_val = qps[qp_index].atomic_cas(reinterpret_cast<void *>(raddr), rkey, value, cond, wf_info);
+      ret_val = qps[qp_index].atomic_compare_swap(dst, cond, value, wf_info);
       need_turn = false;
     }
     turns = __ballot(need_turn);
@@ -1188,14 +1179,13 @@ __device__ void GDAContext::alltoallv_copy(rocshmem_team_t team, T *dest,
   // Have each PE put their designated data to the other PEs
   for (int j = tid; j < pe_size; j+= step_size) {
     int dest_pe = team_obj->get_pe_in_world(j);
-    uint64_t base_heap_offset = base_heap[dest_pe] - base_heap[constmem.my_pe];
     size_t nelems = source_nelems[j] * sizeof(T);
-    char* amo_dst = ((char*)&pSync[alltoall_pSync_offset + my_pe_in_team] + base_heap_offset);
+    long *amo_dst = &pSync[alltoall_pSync_offset + my_pe_in_team];
 
     if (nelems != 0) {
-      T* src = (T*)((char*)source + (source_displs[j] * sizeof(T)));
-      T* dst = (T*)((char*)&tmp_buf[my_pe_in_team * tmp_buf_off] + base_heap_offset);
-      qps[dest_pe].put_nbi_single(dst, src, nelems, false);
+      T *src = &source[source_displs[j]];
+      T *dst = &tmp_buf[my_pe_in_team * tmp_buf_off];
+      qps[dest_pe].put_nbi_single(dst, src, nelems, PostOpt{RingDB<false>});
     }
 
     qps[dest_pe].atomic_add_single(amo_dst, 1);
@@ -1220,8 +1210,8 @@ __device__ void GDAContext::alltoallv_copy(rocshmem_team_t team, T *dest,
     size_t nelems = dest_nelems[j] * sizeof(T);
 
     if (nelems != 0) {
-      T* dst = (T*)((char*) dest + dest_displs[j] * sizeof(T));
-      T* src = (T*)((char*) &tmp_buf[j * tmp_buf_off]);
+      T *dst = &dest[dest_displs[j]];
+      T *src = &tmp_buf[j * tmp_buf_off];
       memcpy_wg<MemcpyKind::Put>(dst, src, nelems);
     }
   }
@@ -1259,24 +1249,20 @@ __device__ void GDAContext::alltoallv_get(rocshmem_team_t team, T *dest,
 
   /* Put Ctrl Message */
   for (int j = tid; j < pe_size; j+= step_size) {
-    uint64_t *src;
-    uint64_t *dst;
-    uint64_t seq_bits;
-    uint64_t displ_bits;
-
     int dest_pe = team_obj->get_pe_in_world(j);
-    uint64_t base_heap_offset = base_heap[dest_pe] - base_heap[constmem.my_pe];
 
     /* Pack Ctrl Message * 16 bits seq | 48bit displ */
-    seq_bits = (seq_mask & (a2a_sn + 1)) << seq_shift;
-    displ_bits = (displs_mask & source_displs[j]);
+    uint64_t seq_bits = (seq_mask & (a2a_sn + 1)) << seq_shift;
+    uint64_t displ_bits = (displs_mask & source_displs[j]);
     uint64_t ctrl_msg = seq_bits | displ_bits;
 
     /* Prepare Ctrl Message */
-    src = (uint64_t*)&ctrl_msg;
-    dst = (uint64_t*)((char*)&tmp_buf[my_pe_in_team] + base_heap_offset);
+    uint64_t *ctrl_src = &ctrl_msg;
+    uint64_t *ctrl_dst = &tmp_buf[my_pe_in_team];
 
-    qps[dest_pe].put_nbi_single(dst, src, sizeof(uint64_t), true);
+    static_assert(QueuePair::can_inline<QueuePair::OpCode::RDMA_WRITE>(sizeof(ctrl_msg)),
+                  "alltoallv_get control message must be posted inline");
+    qps[dest_pe].put_nbi_single(ctrl_dst, ctrl_src, sizeof(ctrl_msg), PostOpt{RingDB<true>});
 
     /* Wait for Ctrl Message */
     uint64_t ctrl_value;
@@ -1290,13 +1276,13 @@ __device__ void GDAContext::alltoallv_get(rocshmem_team_t team, T *dest,
 
     /* Get data */
     size_t nelems = dest_nelems[j] * sizeof(T);
-    src = (uint64_t*)((char*)source + (displ_bits * sizeof(T)));
-    dst = (uint64_t*)((char*)dest + (dest_displs[j] * sizeof(T)));
+    T *src = &source[displ_bits];
+    T *dst = &dest[dest_displs[j]];
 
-    qps[dest_pe].get_nbi_single(dst, src, nelems, true);
+    qps[dest_pe].get_nbi_single(dst, src, nelems, PostOpt{RingDB<true>});
 
     /* Put Completion */
-    char* amo_dst = ((char*)&pSync[alltoall_pSync_offset + my_pe_in_team] + base_heap_offset);
+    long *amo_dst = &pSync[alltoall_pSync_offset + my_pe_in_team];
     qps[dest_pe].atomic_add_single(amo_dst, 1);
 
     long *sync_flags = &pSync[alltoall_pSync_offset + j];
@@ -1395,7 +1381,6 @@ __device__ int GDAContext::fcollect_wave(rocshmem_team_t team, T *dst,
   return ROCSHMEM_SUCCESS;
 }
 
-
 // Block/wave functions
 template <typename T>
 __device__ void GDAContext::put_wg(T *dest, const T *source, size_t nelems, int pe) {
@@ -1474,14 +1459,13 @@ __device__ void GDAContext::internal_amo_add(void *dst, T value, int pe,
     return;
   }
 
-  uint64_t L_offset = reinterpret_cast<char *>(dst) - base_heap[constmem.my_pe];
   bool need_turn {true};
   uint64_t turns = __ballot(need_turn);
   while (turns) {
     uint8_t lane = __ffsll((unsigned long long)turns) - 1;
     int pe_turn = __shfl(pe, lane);
     if (pe_turn == pe) {
-      qps[qp_index].atomic_add(base_heap[pe] + L_offset, value, wf_info);
+      qps[qp_index].atomic_add(dst, value, wf_info);
       need_turn = false;
     }
     turns = __ballot(need_turn);
@@ -1498,7 +1482,6 @@ __device__ T GDAContext::internal_amo_fetch_add(void *dst, T value, int pe,
     return ipcImpl_.ipcAMOFetchAdd(reinterpret_cast<T *>(get_local_ptr(dst, local_pe)), value);
   }
 
-  uint64_t L_offset = reinterpret_cast<char *>(dst) - base_heap[constmem.my_pe];
   T ret_val = 0;
   bool need_turn {true};
   uint64_t turns = __ballot(need_turn);
@@ -1506,7 +1489,7 @@ __device__ T GDAContext::internal_amo_fetch_add(void *dst, T value, int pe,
     uint8_t lane = __ffsll((unsigned long long)turns) - 1;
     int pe_turn = __shfl(pe, lane);
     if (pe_turn == pe) {
-      ret_val =  qps[qp_index].atomic_fetch_add(base_heap[pe] + L_offset, value, wf_info);
+      ret_val =  qps[qp_index].atomic_fetch_add(dst, value, wf_info);
       need_turn = false;
     }
     turns = __ballot(need_turn);
@@ -1524,7 +1507,6 @@ __device__ T GDAContext::internal_amo_swap(void *dst, T value, int pe,
     return ipcImpl_.ipcAMOSwap(reinterpret_cast<T *>(get_local_ptr(dst, local_pe)), value);
   }
 
-  uint64_t L_offset = reinterpret_cast<char *>(dst) - base_heap[constmem.my_pe];
   bool need_turn {true};
   uint64_t turns = __ballot(need_turn);
   T ret_val;
@@ -1538,8 +1520,8 @@ __device__ T GDAContext::internal_amo_swap(void *dst, T value, int pe,
        * The compare-and-swap loop will execute at least twice if wrong.
        * It may run additional times if contention on memory location.
        */
-      while (wf_info.update(pe), (ret_val = qps[qp_index].atomic_cas(
-             base_heap[pe] + L_offset, value, cond, wf_info)) != cond) {
+      while (wf_info.update(pe), (ret_val = qps[qp_index].atomic_compare_swap(
+             dst, cond, value, wf_info)) != cond) {
         cond = ret_val;
       }
       need_turn = false;
@@ -1579,7 +1561,9 @@ __device__ T GDAContext::internal_amo_swap(void *dst, T value, int pe,
  *    - QP[i,j]             →  i-th QP of PE j
  *    - **[ QP2,2 ]**       →  The 3rd QP (QP index 2) of PE2
  */
-__device__ __forceinline__ uint32_t GDAContext::get_qp_index(int pe, ActiveWFInfo wf_info) {
+__device__ __forceinline__ uint32_t GDAContext::get_qp_index(int pe,
+    ActiveWFInfo wf_info) {
+
   uint32_t qp_index   {0};
 
   if(wf_info.pe_group_logical_lane_id == 0) {
@@ -1639,14 +1623,7 @@ __device__ inline void GDAContext::tile_put_chunk_nbi(char *dst, const char *src
    * execution mask at the point the WQEs are written.
    */
   ActiveWFInfo wf_info(pe);
-  auto [dst_raddr, dst_rkey] = qps[qp_index].get_raddr_info(dst);
-  uint32_t src_lkey =
-      (static_cast<int32_t>(bytes) <=
-       static_cast<int32_t>(qps[qp_index].inline_threshold))
-          ? 0
-          : qps[qp_index].get_lkey(reinterpret_cast<uintptr_t>(src));
-  qps[qp_index].put_nbi(reinterpret_cast<void *>(dst_raddr), dst_rkey,
-                        src, src_lkey, bytes, wf_info, true);
+  qps[qp_index].put_nbi(dst, src, bytes, wf_info);
 }
 
 __device__ inline void GDAContext::tile_get_chunk_nbi(char *dst, const char *src,
@@ -3147,7 +3124,5 @@ __device__ inline int GDAContext::tile_min_reduce_wg(rocshmem_team_t team,
 // Rooted MAX Reduction operations
 // Rooted MIN Reduction operations
 }  // namespace rocshmem
-
-#include "context_gda_tmpl_device_das.hpp"
 
 #endif  // LIBRARY_SRC_GDA_CONTEXT_TMPL_DEVICE_HPP_

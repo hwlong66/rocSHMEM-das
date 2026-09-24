@@ -27,13 +27,11 @@
 
 #include "context.hpp"
 #include "team.hpp"
-#include "queue_pair.hpp"
+#include "queue_pair_provider.hpp"
 #include "constmem.hpp"
-#include "gda/gda_symm_table.hpp"
 
 namespace rocshmem {
 
-class QueuePair;
 namespace proxy {
 struct WorldAlltoallPlan;
 struct ProxyTransferTask;
@@ -406,9 +404,7 @@ class GDAContext : public Context {
   __device__ __noinline__ bool try_fcollectmem_same_slot_wg_nopxn(
       GDATeam *team, void *dest, const void *source, size_t rank_bytes,
       size_t offset_bytes, size_t count_bytes);
-#endif
 
-#if defined(USE_DAS)
   // Collective algorithms live in collectives/; proxy/ supplies routing mechanisms.
   // Proxy route plans and synchronization adapters are defined in their proxy headers.
   // Original unrestricted broadcast path; PXN routing must not affect it.
@@ -624,6 +620,10 @@ class GDAContext : public Context {
   __device__ void internal_put_broadcastmem_wave(void *dst, const void *src,
     int nelems, int pe_root, int pe_start, int stride, int pe_size,
     ActiveWFInfo &wf_info);
+
+  template <typename T>
+  __device__ void fcollect_linear_wg(rocshmem_team_t team, T *dest,
+      const T *source, int nelems);
 
   __device__ void fcollectmem_linear_wg(rocshmem_team_t team, void *dest,
       const void *source, int nelems);
