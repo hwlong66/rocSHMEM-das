@@ -25,14 +25,23 @@
 #ifndef LIBRARY_SRC_GDA_ENUMS_HPP_
 #define LIBRARY_SRC_GDA_ENUMS_HPP_
 
+#include <cstdint>
+
 namespace rocshmem {
 namespace gda {
-  enum provider {
+  enum class provider : int {
     UNSET,
     IONIC,
     BNXT,
     MLX5,
     SHCA
+  };
+
+  enum class vendor_id : uint32_t {
+    IONIC = 0x1dd8,
+    BNXT  = 0x14e4,
+    MLX5  = 0x02c9, // PCI-ID is 15b3
+    SHCA  = 0x1CB8,
   };
 
   enum alltoallv_wg_algos {

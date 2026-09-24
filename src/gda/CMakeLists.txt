@@ -36,12 +36,11 @@ target_sources(
     backend_gda.cpp
     ibv_wrapper.cpp
     gda_team.cpp
-    queue_pair.cpp
     topology.cpp
 )
 
-add_subdirectory(mlx5)
-add_subdirectory(bnxt)
+add_subdirectory(queue_pair)
+
 add_subdirectory(ionic)
 if(GDA_SHCA)
   add_subdirectory(shca)
@@ -50,3 +49,5 @@ endif()
 if(GDA_MLX5 AND GDA_SHCA AND NOT SHCA_GENERAL_DRIVER)
   add_subdirectory(verbs_adapter)
 endif()
+add_subdirectory(bnxt)
+add_subdirectory(mlx5)
