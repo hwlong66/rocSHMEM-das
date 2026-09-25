@@ -204,6 +204,7 @@
   X(QpPutNbi,                  159)  \
   X(SdmaPingPong,              160)  \
   X(SdmaPutNbi,                161)  \
+  X(BufferRegisterSymmetric,   162)  \
   X(DefaultCtx_WAVEPutNBI_DP,  500)  \
   X(DefaultCtx_AMO_Add_DP,     501)  \
   X(WAVEPutNBI_DP,             502)  \
@@ -211,7 +212,6 @@
   X(TeamAlltoallvOnStream,     504)  \
   X(TeamReduceScatterOnStream, 505)  \
   X(TeamFCollectOnStream,      506)
-
 
 #define _ROCSHMEM_ENUM_ENTRY(name, val) name##TestType = val,
 enum TestType {
