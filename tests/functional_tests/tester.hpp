@@ -205,6 +205,14 @@
   X(SdmaPingPong,              160)  \
   X(SdmaPutNbi,                161)  \
   X(BufferRegisterSymmetric,   162)  \
+  X(TilePutWaveRowMajor,       163)  \
+  X(TilePutWaveColumnMajor,    164)  \
+  X(TileGetWaveRowMajor,       165)  \
+  X(TileGetWaveColumnMajor,    166)  \
+  X(TilePutWGRowMajor,         167)  \
+  X(TilePutWGColumnMajor,      168)  \
+  X(TileGetWGRowMajor,         169)  \
+  X(TileGetWGColumnMajor,      170)  \
   X(DefaultCtx_WAVEPutNBI_DP,  500)  \
   X(DefaultCtx_AMO_Add_DP,     501)  \
   X(WAVEPutNBI_DP,             502)  \
