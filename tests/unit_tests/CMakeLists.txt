@@ -75,19 +75,6 @@ if(CMAKE_CXX_COMPILER MATCHES "hipcc$")
                APPEND PROPERTY COMPILE_OPTIONS --offload-host-only)
 endif()
 
-if (USE_SDMA)
-  target_sources(
-    ${PROJECT_NAME}
-    PRIVATE
-      gin_anvil_sdma_factory_test.cpp
-  )
-  target_include_directories(
-    ${PROJECT_NAME}
-    PRIVATE
-      ${CMAKE_SOURCE_DIR}/include
-  )
-endif()
-
 if (USE_IPC)
   target_sources(
     ${PROJECT_NAME}
