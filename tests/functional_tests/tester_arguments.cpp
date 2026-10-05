@@ -226,6 +226,9 @@ TesterArguments::TesterArguments(int argc, char *argv[]) {
     case SignalWaitUntilOnStreamTestType:
     case DefaultCtx_AMO_Add_DPTestType:
     case AMO_Add_DPTestType:
+    case SignalAddTestType:
+    case SignalSetTestType:
+    case SignalWaitUntilTestType:
       min_msg_size = 8;
       max_msg_size = 8;
       break;
