@@ -963,6 +963,17 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
     case AMO_Add_DPTestType:
       test_name = "AMO Dp Add";
       testers.push_back(new AMODpStandardTester<long long>(args));
+    case SignalAddTestType:
+      test_name = "Signal Add";
+      testers.push_back(new SignalingOperationsTester(args));
+      break;
+    case SignalSetTestType:
+      test_name = "Signal Set";
+      testers.push_back(new SignalingOperationsTester(args));
+      break;
+    case SignalWaitUntilTestType:
+      test_name = "Signal Wait Until";
+      testers.push_back(new SignalingOperationsTester(args));
       break;
     case FloodPutTestType:
       test_name = "Flood Put (multidirectional)";
@@ -1394,6 +1405,9 @@ bool Tester::peLaunchesKernel() {
     case WAVEPutNBI_DPTestType:
     case DefaultCtx_AMO_Add_DPTestType:
     case AMO_Add_DPTestType:
+    case SignalAddTestType:
+    case SignalSetTestType:
+    case SignalWaitUntilTestType:
     case FloodPutTestType:
     case FloodPutNBITestType:
     case FloodPTestType:
