@@ -86,6 +86,10 @@ __global__ __launch_bounds__(512) void TeamReductionTest(int loop, int skip, lon
   s_buf += wg_id * num_elems;
   r_buf += wg_id * num_elems;
 
+  // In no-TDM build,rocshmem_query_tdm_lds_bytes() return 0.
+  extern __shared__ uint8_t tdm_lds[];
+  rocshmem_set_tdm_lds(tdm_lds, rocshmem_query_tdm_lds_bytes());
+
   __syncthreads();
 
   for (int i = 0; i < loop + skip; i++) {
@@ -159,7 +163,8 @@ void TeamReductionTester<T1, T2>::preLaunchKernel() {
 template <typename T1, ROCSHMEM_OP T2>
 void TeamReductionTester<T1, T2>::launchKernel(dim3 gridSize, dim3 blockSize,
                                                int loop, size_t size) {
-  size_t shared_bytes = 0;
+  // Dynamic LDS for the TDM (0 when not built with USE_TDM)
+  size_t shared_bytes = rocshmem_query_tdm_lds_bytes();
 
   int num_elems = size / sizeof(T1);
 

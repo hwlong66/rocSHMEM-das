@@ -98,6 +98,10 @@ __global__ __launch_bounds__(512) void TeamAlltoallvTest(int loop, int skip,
   dest += wg_id * wg_elems;
   source += wg_id * wg_elems;
 
+   // In no-TDM build, rocshmem_query_tdm_lds_bytes() returns 0.
+  extern __shared__ uint8_t tdm_lds[];
+  rocshmem_set_tdm_lds(tdm_lds, rocshmem_query_tdm_lds_bytes());
+
   __syncthreads();
 
   for (int i = 0; i < loop + skip; i++) {
@@ -181,7 +185,7 @@ void TeamAlltoallvTester<T1>::preLaunchKernel() {
 template <typename T1>
 void TeamAlltoallvTester<T1>::launchKernel(dim3 gridSize, dim3 blockSize,
                                           int loop, size_t size) {
-  size_t shared_bytes = 0;
+  size_t shared_bytes = rocshmem_query_tdm_lds_bytes();
   size_t num_elems = size / sizeof(T1);
   size_t disp = 0;
 
