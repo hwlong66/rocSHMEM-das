@@ -33,7 +33,7 @@
  * - RMA: put/get/p/g + variants (wave, wg, nbi)
  * - AMO: standard, extended, bitwise
  * - Sync: wait_until variants, test
- * - Collectives: alltoall (typed wg)
+ * - Collectives: alltoall/broadcast (typed wg/wave, untyped mem wg/wave)
  * - Signal: put_signal and standalone operations
  * - others
  *
@@ -733,8 +733,8 @@ WRAP_CTX_RMA_EXTENDED(unsigned long long, ulonglong)
   ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_alltoall_wg(                   \
       rocshmem_team_t team, T *dest, const T *source, int nelem) {           \
     rocshmem::rocshmem_##TNAME##_alltoall_wg(                                \
-        team, dest, source, nelem);                                           \
-  }                                                                            \
+        team, dest, source, nelem);                                          \
+  }                                                                          \
   ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_alltoallv_wg(                  \
       rocshmem_team_t team, T *dest, const size_t dest_nelems[],             \
       const size_t dest_displs[], T *source, const size_t source_nelems[],   \
@@ -784,19 +784,19 @@ ROCSHMEM_DEVICE_API void rocshmem_ctx_schar_put_nbi_wave_dp(
 #define WRAP_AMO_STANDARD(T, TNAME)                                            \
   ROCSHMEM_DEVICE_API T rocshmem_##TNAME##_atomic_compare_swap(                \
       T *dest, T cond, T value, int pe) {                                      \
-    return rocshmem::rocshmem_##TNAME##_atomic_compare_swap(                    \
+     return rocshmem::rocshmem_##TNAME##_atomic_compare_swap(                  \
         dest, cond, value, pe);                                                \
   }                                                                            \
   ROCSHMEM_DEVICE_API T rocshmem_##TNAME##_atomic_fetch_inc(                   \
       T *dest, int pe) {                                                       \
-    return rocshmem::rocshmem_##TNAME##_atomic_fetch_inc(dest, pe);             \
+    return rocshmem::rocshmem_##TNAME##_atomic_fetch_inc(dest, pe);            \
   }                                                                            \
   ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_atomic_inc(T *dest, int pe) {    \
     rocshmem::rocshmem_##TNAME##_atomic_inc(dest, pe);                         \
   }                                                                            \
   ROCSHMEM_DEVICE_API T rocshmem_##TNAME##_atomic_fetch_add(                   \
       T *dest, T value, int pe) {                                              \
-    return rocshmem::rocshmem_##TNAME##_atomic_fetch_add(dest, value, pe);      \
+    return rocshmem::rocshmem_##TNAME##_atomic_fetch_add(dest, value, pe);     \
   }                                                                            \
   ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_atomic_add(                      \
       T *dest, T value, int pe) {                                              \
@@ -806,7 +806,7 @@ ROCSHMEM_DEVICE_API void rocshmem_ctx_schar_put_nbi_wave_dp(
 #define WRAP_AMO_EXTENDED(T, TNAME)                                            \
   ROCSHMEM_DEVICE_API T rocshmem_##TNAME##_atomic_fetch(                       \
       T *source, int pe) {                                                     \
-    return rocshmem::rocshmem_##TNAME##_atomic_fetch(source, pe);               \
+    return rocshmem::rocshmem_##TNAME##_atomic_fetch(source, pe);              \
   }                                                                            \
   ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_atomic_set(                      \
       T *dest, T value, int pe) {                                              \
@@ -814,13 +814,13 @@ ROCSHMEM_DEVICE_API void rocshmem_ctx_schar_put_nbi_wave_dp(
   }                                                                            \
   ROCSHMEM_DEVICE_API T rocshmem_##TNAME##_atomic_swap(                        \
       T *dest, T value, int pe) {                                              \
-    return rocshmem::rocshmem_##TNAME##_atomic_swap(dest, value, pe);           \
+    return rocshmem::rocshmem_##TNAME##_atomic_swap(dest, value, pe);          \
   }
 
 #define WRAP_AMO_BITWISE(T, TNAME)                                             \
   ROCSHMEM_DEVICE_API T rocshmem_##TNAME##_atomic_fetch_and(                   \
       T *dest, T value, int pe) {                                              \
-    return rocshmem::rocshmem_##TNAME##_atomic_fetch_and(dest, value, pe);      \
+    return rocshmem::rocshmem_##TNAME##_atomic_fetch_and(dest, value, pe);     \
   }                                                                            \
   ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_atomic_and(                      \
       T *dest, T value, int pe) {                                              \
@@ -828,7 +828,7 @@ ROCSHMEM_DEVICE_API void rocshmem_ctx_schar_put_nbi_wave_dp(
   }                                                                            \
   ROCSHMEM_DEVICE_API T rocshmem_##TNAME##_atomic_fetch_or(                    \
       T *dest, T value, int pe) {                                              \
-    return rocshmem::rocshmem_##TNAME##_atomic_fetch_or(dest, value, pe);       \
+    return rocshmem::rocshmem_##TNAME##_atomic_fetch_or(dest, value, pe);      \
   }                                                                            \
   ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_atomic_or(                       \
       T *dest, T value, int pe) {                                              \
@@ -836,7 +836,7 @@ ROCSHMEM_DEVICE_API void rocshmem_ctx_schar_put_nbi_wave_dp(
   }                                                                            \
   ROCSHMEM_DEVICE_API T rocshmem_##TNAME##_atomic_fetch_xor(                   \
       T *dest, T value, int pe) {                                              \
-    return rocshmem::rocshmem_##TNAME##_atomic_fetch_xor(dest, value, pe);      \
+    return rocshmem::rocshmem_##TNAME##_atomic_fetch_xor(dest, value, pe);     \
   }                                                                            \
   ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_atomic_xor(                      \
       T *dest, T value, int pe) {                                              \
@@ -881,25 +881,25 @@ WRAP_AMO_BITWISE(uint64_t, uint64)
 
 // @@ BEGIN_GROUP_F
 
-#define WRAP_CTX_AMO_STANDARD(T, TNAME)                                        \
+#define WRAP_CTX_AMO_STANDARD(T, TNAME)                                       \
   ROCSHMEM_DEVICE_API T rocshmem_ctx_##TNAME##_atomic_compare_swap(           \
       rocshmem_ctx_t ctx, T *dest, T cond, T value, int pe) {                 \
     return rocshmem::rocshmem_ctx_##TNAME##_atomic_compare_swap(              \
         ctx, dest, cond, value, pe);                                          \
-  }                                                                            \
+  }                                                                           \
   ROCSHMEM_DEVICE_API T rocshmem_ctx_##TNAME##_atomic_fetch_inc(              \
       rocshmem_ctx_t ctx, T *dest, int pe) {                                  \
     return rocshmem::rocshmem_ctx_##TNAME##_atomic_fetch_inc(ctx, dest, pe);  \
-  }                                                                            \
+  }                                                                           \
   ROCSHMEM_DEVICE_API void rocshmem_ctx_##TNAME##_atomic_inc(                 \
       rocshmem_ctx_t ctx, T *dest, int pe) {                                  \
     rocshmem::rocshmem_ctx_##TNAME##_atomic_inc(ctx, dest, pe);               \
-  }                                                                            \
+  }                                                                           \
   ROCSHMEM_DEVICE_API T rocshmem_ctx_##TNAME##_atomic_fetch_add(              \
       rocshmem_ctx_t ctx, T *dest, T value, int pe) {                         \
     return rocshmem::rocshmem_ctx_##TNAME##_atomic_fetch_add(                 \
         ctx, dest, value, pe);                                                \
-  }                                                                            \
+  }                                                                           \
   ROCSHMEM_DEVICE_API void rocshmem_ctx_##TNAME##_atomic_add(                 \
       rocshmem_ctx_t ctx, T *dest, T value, int pe) {                         \
     rocshmem::rocshmem_ctx_##TNAME##_atomic_add(ctx, dest, value, pe);        \
@@ -918,15 +918,15 @@ WRAP_CTX_AMO_STANDARD(uint64_t, uint64)
 WRAP_CTX_AMO_STANDARD(size_t, size)
 WRAP_CTX_AMO_STANDARD(ptrdiff_t, ptrdiff)
 
-#define WRAP_CTX_AMO_EXTENDED(T, TNAME)                                        \
+#define WRAP_CTX_AMO_EXTENDED(T, TNAME)                                       \
   ROCSHMEM_DEVICE_API T rocshmem_ctx_##TNAME##_atomic_fetch(                  \
       rocshmem_ctx_t ctx, T *source, int pe) {                                \
     return rocshmem::rocshmem_ctx_##TNAME##_atomic_fetch(ctx, source, pe);    \
-  }                                                                            \
+  }                                                                           \
   ROCSHMEM_DEVICE_API void rocshmem_ctx_##TNAME##_atomic_set(                 \
       rocshmem_ctx_t ctx, T *dest, T value, int pe) {                         \
     rocshmem::rocshmem_ctx_##TNAME##_atomic_set(ctx, dest, value, pe);        \
-  }                                                                            \
+  }                                                                           \
   ROCSHMEM_DEVICE_API T rocshmem_ctx_##TNAME##_atomic_swap(                   \
       rocshmem_ctx_t ctx, T *dest, T value, int pe) {                         \
     return rocshmem::rocshmem_ctx_##TNAME##_atomic_swap(                      \
@@ -948,30 +948,30 @@ WRAP_CTX_AMO_EXTENDED(uint64_t, uint64)
 WRAP_CTX_AMO_EXTENDED(size_t, size)
 WRAP_CTX_AMO_EXTENDED(ptrdiff_t, ptrdiff)
 
-#define WRAP_CTX_AMO_BITWISE(T, TNAME)                                         \
+#define WRAP_CTX_AMO_BITWISE(T, TNAME)                                        \
   ROCSHMEM_DEVICE_API T rocshmem_ctx_##TNAME##_atomic_fetch_and(              \
       rocshmem_ctx_t ctx, T *dest, T value, int pe) {                         \
     return rocshmem::rocshmem_ctx_##TNAME##_atomic_fetch_and(                 \
         ctx, dest, value, pe);                                                \
-  }                                                                            \
+  }                                                                           \
   ROCSHMEM_DEVICE_API void rocshmem_ctx_##TNAME##_atomic_and(                 \
       rocshmem_ctx_t ctx, T *dest, T value, int pe) {                         \
     rocshmem::rocshmem_ctx_##TNAME##_atomic_and(ctx, dest, value, pe);        \
-  }                                                                            \
+  }                                                                           \
   ROCSHMEM_DEVICE_API T rocshmem_ctx_##TNAME##_atomic_fetch_or(               \
       rocshmem_ctx_t ctx, T *dest, T value, int pe) {                         \
     return rocshmem::rocshmem_ctx_##TNAME##_atomic_fetch_or(                  \
         ctx, dest, value, pe);                                                \
-  }                                                                            \
+  }                                                                           \
   ROCSHMEM_DEVICE_API void rocshmem_ctx_##TNAME##_atomic_or(                  \
       rocshmem_ctx_t ctx, T *dest, T value, int pe) {                         \
     rocshmem::rocshmem_ctx_##TNAME##_atomic_or(ctx, dest, value, pe);         \
-  }                                                                            \
+  }                                                                           \
   ROCSHMEM_DEVICE_API T rocshmem_ctx_##TNAME##_atomic_fetch_xor(              \
       rocshmem_ctx_t ctx, T *dest, T value, int pe) {                         \
     return rocshmem::rocshmem_ctx_##TNAME##_atomic_fetch_xor(                 \
         ctx, dest, value, pe);                                                \
-  }                                                                            \
+  }                                                                           \
   ROCSHMEM_DEVICE_API void rocshmem_ctx_##TNAME##_atomic_xor(                 \
       rocshmem_ctx_t ctx, T *dest, T value, int pe) {                         \
     rocshmem::rocshmem_ctx_##TNAME##_atomic_xor(ctx, dest, value, pe);        \
@@ -985,16 +985,16 @@ WRAP_CTX_AMO_BITWISE(int64_t, int64)
 WRAP_CTX_AMO_BITWISE(uint32_t, uint32)
 WRAP_CTX_AMO_BITWISE(uint64_t, uint64)
 
-#define WRAP_PUBLIC_ATOMIC_ADD_DP(T, TNAME)                                   \
+#define WRAP_PUBLIC_ATOMIC_ADD_DP(T, TNAME)                                  \
   ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_atomic_add_dp(                 \
       T *dest, T value, int qp_idx, int pe) {                                \
     rocshmem::rocshmem_##TNAME##_atomic_add_dp(                              \
-        dest, value, qp_idx, pe);                                             \
-  }                                                                            \
+        dest, value, qp_idx, pe);                                            \
+  }                                                                          \
   ROCSHMEM_DEVICE_API void rocshmem_ctx_##TNAME##_atomic_add_dp(             \
       rocshmem_ctx_t ctx, T *dest, T value, int qp_idx, int pe) {            \
     rocshmem::rocshmem_ctx_##TNAME##_atomic_add_dp(                          \
-        ctx, dest, value, qp_idx, pe);                                        \
+        ctx, dest, value, qp_idx, pe);                                       \
   }
 
 WRAP_PUBLIC_ATOMIC_ADD_DP(long, long)
@@ -1314,6 +1314,29 @@ ROCSHMEM_DEVICE_API int rocshmem_tile_broadcast_wg(
       start_coord, boundary, ndim, element_size, pe_root, flags);
 }
 
+// Collective - Alltoall (typed wave)
+#define ROCSHMEM_ALLTOALL_WAVE_WRAPPER(TNAME, T)                            \
+ROCSHMEM_DEVICE_API int rocshmem_##TNAME##_alltoall_wave(                   \
+    rocshmem_team_t team, T *dest, const T *source, int nelems) {           \
+  return rocshmem_ctx_##TNAME##_alltoall_wave(                              \
+      rocshmem::ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems);          \
+}
+
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(float,     float)
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(double,    double)
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(char,      char)
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(schar,     signed char)
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(short,     short)
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(int,       int)
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(long,      long)
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(longlong,  long long)
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(uchar,     unsigned char)
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(ushort,    unsigned short)
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(uint,      unsigned int)
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(ulong,     unsigned long)
+ROCSHMEM_ALLTOALL_WAVE_WRAPPER(ulonglong, unsigned long long)
+#undef ROCSHMEM_ALLTOALL_WAVE_WRAPPER
+
 // Collective - Alltoall (ctx untyped mem wg)
 ROCSHMEM_DEVICE_API void rocshmem_ctx_alltoallmem_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team,
@@ -1321,11 +1344,89 @@ ROCSHMEM_DEVICE_API void rocshmem_ctx_alltoallmem_wg(
   rocshmem::rocshmem_ctx_alltoallmem_wg(ctx, team, dest, source, nelems);
 }
 
+// Collective - Alltoall (untyped mem wg, default ctx)
+ROCSHMEM_DEVICE_API void rocshmem_alltoallmem_wg(
+    rocshmem_team_t team, void *dest, const void *source, int nelems) {
+  rocshmem::rocshmem_ctx_alltoallmem_wg(
+      rocshmem::ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems);
+}
+
+// Collective - Alltoall (untyped mem wave, default ctx)
+ROCSHMEM_DEVICE_API int rocshmem_alltoallmem_wave(
+    rocshmem_team_t team, void *dest, const void *source, int nelems) {
+  return rocshmem::rocshmem_ctx_alltoallmem_wave(
+      rocshmem::ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems);
+}
+
+// Collective - Broadcast (typed wg, default ctx)
+#define ROCSHMEM_BROADCAST_WG_WRAPPER(TNAME, T)                             \
+ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_broadcast_wg(                   \
+    rocshmem_team_t team, T *dest, const T *source, int nelems,             \
+    int pe_root) {                                                          \
+  rocshmem_ctx_##TNAME##_broadcast_wg(                                      \
+      rocshmem::ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems, pe_root); \
+}
+
+ROCSHMEM_BROADCAST_WG_WRAPPER(float,     float)
+ROCSHMEM_BROADCAST_WG_WRAPPER(double,    double)
+ROCSHMEM_BROADCAST_WG_WRAPPER(char,      char)
+ROCSHMEM_BROADCAST_WG_WRAPPER(schar,     signed char)
+ROCSHMEM_BROADCAST_WG_WRAPPER(short,     short)
+ROCSHMEM_BROADCAST_WG_WRAPPER(int,       int)
+ROCSHMEM_BROADCAST_WG_WRAPPER(long,      long)
+ROCSHMEM_BROADCAST_WG_WRAPPER(longlong,  long long)
+ROCSHMEM_BROADCAST_WG_WRAPPER(uchar,     unsigned char)
+ROCSHMEM_BROADCAST_WG_WRAPPER(ushort,    unsigned short)
+ROCSHMEM_BROADCAST_WG_WRAPPER(uint,      unsigned int)
+ROCSHMEM_BROADCAST_WG_WRAPPER(ulong,     unsigned long)
+ROCSHMEM_BROADCAST_WG_WRAPPER(ulonglong, unsigned long long)
+#undef ROCSHMEM_BROADCAST_WG_WRAPPER
+
+// Collective - Broadcast (typed wave, default ctx)
+#define ROCSHMEM_BROADCAST_WAVE_WRAPPER(TNAME, T)                           \
+ROCSHMEM_DEVICE_API int rocshmem_##TNAME##_broadcast_wave(                  \
+    rocshmem_team_t team, T *dest, const T *source, int nelems,             \
+    int pe_root) {                                                          \
+  return rocshmem_ctx_##TNAME##_broadcast_wave(                             \
+      rocshmem::ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems, pe_root); \
+}
+
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(float,     float)
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(double,    double)
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(char,      char)
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(schar,     signed char)
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(short,     short)
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(int,       int)
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(long,      long)
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(longlong,  long long)
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(uchar,     unsigned char)
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(ushort,    unsigned short)
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(uint,      unsigned int)
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(ulong,     unsigned long)
+ROCSHMEM_BROADCAST_WAVE_WRAPPER(ulonglong, unsigned long long)
+#undef ROCSHMEM_BROADCAST_WAVE_WRAPPER
+
 // Collective - Broadcast (ctx untyped mem wg)
 ROCSHMEM_DEVICE_API void rocshmem_ctx_broadcastmem_wg(
     rocshmem_ctx_t ctx, rocshmem_team_t team,
     void *dest, const void *source, int nelems, int PE_root) {
   rocshmem::rocshmem_ctx_broadcastmem_wg(ctx, team, dest, source, nelems, PE_root);
+}
+
+// Collective - Broadcast (untyped mem wg, default ctx)
+ROCSHMEM_DEVICE_API void rocshmem_broadcastmem_wg(
+    rocshmem_team_t team, void *dest, const void *source, int nelems,
+    int PE_root) {
+  rocshmem::rocshmem_ctx_broadcastmem_wg(
+      rocshmem::ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems, PE_root);
+}
+
+// Collective - Broadcast (untyped mem wave, default ctx)
+ROCSHMEM_DEVICE_API int rocshmem_broadcastmem_wave(
+    rocshmem_team_t team, void *dest, const void *source, int nelems,
+    int PE_root) {
+  return rocshmem::rocshmem_ctx_broadcastmem_wave(
+      rocshmem::ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems, PE_root);
 }
 
 // Collective - SUM Reduce
