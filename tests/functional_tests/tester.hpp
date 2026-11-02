@@ -236,6 +236,7 @@
   X(TileGetWave3D,                  192)  \
   X(TilePutWave4D,                  193)  \
   X(TileGetWave4D,                  194)  \
+  X(SignalOpsOnStream,              195)  \
   X(DefaultCtx_WAVEPutNBI_DP,  500)  \
   X(DefaultCtx_AMO_Add_DP,     501)  \
   X(WAVEPutNBI_DP,             502)  \
