@@ -75,6 +75,14 @@ __host__ void rocshmem_signal_wait_until_on_stream_impl(uint64_t *sig_addr, int 
                                                          uint64_t cmp_value,
                                                          hipStream_t stream);
 
+__host__ void rocshmem_signal_add_on_stream_impl(uint64_t *sig_addr,
+                                                  uint64_t signal, int pe,
+                                                  hipStream_t stream);
+
+__host__ void rocshmem_signal_set_on_stream_impl(uint64_t *sig_addr,
+                                                  uint64_t signal, int pe,
+                                                  hipStream_t stream);
+
 __host__ int rocshmem_alltoallvmem_on_stream_impl(
     rocshmem_team_t, void*, const size_t[], const size_t[], void*,
     const size_t[], const size_t[], hipStream_t);
@@ -118,13 +126,15 @@ ROCSHMEM_ASSERT_OFFSET(rocshmemApiFuncTable, getmem_on_stream_fn, 5);
 ROCSHMEM_ASSERT_OFFSET(rocshmemApiFuncTable, putmem_on_stream_fn, 6);
 ROCSHMEM_ASSERT_OFFSET(rocshmemApiFuncTable, putmem_signal_on_stream_fn, 7);
 ROCSHMEM_ASSERT_OFFSET(rocshmemApiFuncTable, signal_wait_until_on_stream_fn, 8);
-ROCSHMEM_ASSERT_OFFSET(rocshmemApiFuncTable, alltoallvmem_on_stream_fn, 9);
-ROCSHMEM_ASSERT_OFFSET(rocshmemApiFuncTable, reduce_scatter_on_stream_fn, 10);
-ROCSHMEM_ASSERT_OFFSET(rocshmemApiFuncTable, fcollectmem_on_stream_fn, 11);
+ROCSHMEM_ASSERT_OFFSET(rocshmemApiFuncTable, signal_add_on_stream_fn, 9); 
+ROCSHMEM_ASSERT_OFFSET(rocshmemApiFuncTable, signal_set_on_stream_fn, 10);
+ROCSHMEM_ASSERT_OFFSET(rocshmemApiFuncTable, alltoallvmem_on_stream_fn, 11);
+ROCSHMEM_ASSERT_OFFSET(rocshmemApiFuncTable, reduce_scatter_on_stream_fn, 12);
+ROCSHMEM_ASSERT_OFFSET(rocshmemApiFuncTable, fcollectmem_on_stream_fn, 13);
 
 #undef ROCSHMEM_ASSERT_OFFSET
 
-static_assert(sizeof(rocshmemApiFuncTable) == compute_table_size(12),
+static_assert(sizeof(rocshmemApiFuncTable) == compute_table_size(14),
               "Update table major/step version and add a new offset assertion if this "
               "fails to compile");
 
@@ -146,6 +156,8 @@ RocshmemGetFunctionTable_impl()
             &rocshmem_putmem_on_stream_impl,
             &rocshmem_putmem_signal_on_stream_impl,
             &rocshmem_signal_wait_until_on_stream_impl,
+            &rocshmem_signal_add_on_stream_impl,
+            &rocshmem_signal_set_on_stream_impl,
             &rocshmem_alltoallvmem_on_stream_impl,
             &rocshmem_reduce_scatter_on_stream_impl,
             &rocshmem_fcollectmem_on_stream_impl
@@ -326,6 +338,24 @@ __host__ void rocshmem_signal_wait_until_on_stream_impl(uint64_t *sig_addr, int 
     LOG_API("host::signal_wait_until_on_stream (sig_addr=%p, cmp=%d)", sig_addr, cmp);
     rocshmem::Context* ctx = reinterpret_cast<rocshmem::Context*>(rocshmem::ROCSHMEM_HOST_CTX_DEFAULT.ctx_opaque);
     ctx->signal_wait_until_on_stream(sig_addr, cmp, cmp_value, stream);
+}
+
+__host__ void rocshmem_signal_add_on_stream_impl(uint64_t *sig_addr,
+                                                  uint64_t signal, int pe,
+                                                  hipStream_t stream)
+{
+    LOG_API("host::signal_add_on_stream (sig_addr=%p, pe=%d)", sig_addr, pe);
+    rocshmem::Context* ctx = reinterpret_cast<rocshmem::Context*>(rocshmem::ROCSHMEM_HOST_CTX_DEFAULT.ctx_opaque);
+    ctx->signal_add_on_stream(sig_addr, signal, pe, stream);
+}
+
+__host__ void rocshmem_signal_set_on_stream_impl(uint64_t *sig_addr,
+                                                  uint64_t signal, int pe,
+                                                  hipStream_t stream)
+{
+    LOG_API("host::signal_set_on_stream (sig_addr=%p, pe=%d)", sig_addr, pe);
+    rocshmem::Context* ctx = reinterpret_cast<rocshmem::Context*>(rocshmem::ROCSHMEM_HOST_CTX_DEFAULT.ctx_opaque);
+    ctx->signal_set_on_stream(sig_addr, signal, pe, stream);
 }
 
 }  // extern "C"

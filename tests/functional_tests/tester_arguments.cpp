@@ -226,6 +226,7 @@ TesterArguments::TesterArguments(int argc, char *argv[]) {
     case SignalWaitUntilOnStreamTestType:
     case DefaultCtx_AMO_Add_DPTestType:
     case AMO_Add_DPTestType:
+    case SignalOpsOnStreamTestType:
     case SignalAddTestType:
     case SignalSetTestType:
     case SignalWaitUntilTestType:
@@ -393,6 +394,7 @@ void TesterArguments::get_arguments() {
     case PutmemOnStreamTestType:
     case PutmemSignalOnStreamTestType:
     case SignalWaitUntilOnStreamTestType:
+    case SignalOpsOnStreamTestType:
     case FloodPutTestType:
     case FloodPutNBITestType:
     case FloodPTestType:
