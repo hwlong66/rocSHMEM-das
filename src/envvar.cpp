@@ -163,6 +163,8 @@ namespace envvar {
     const var<bool> disable_pxn("DISABLE_PXN",
       "Disable constrained proxy routing for GDA collectives. 0: enable PXN; 1: disable PXN",
       true);
+    const var<std::string> host_transport("HOST_TRANSPORT",
+      "Selects the transport backing the host-initiated API. The default (empty) keeps the MPI-window host path. Set to 'verbs' to use the native host-verbs stack. Example value: verbs");
     const var<bool> disable_mixed_ipc("DISABLE_MIXED_IPC",
       "Defines whether to force using the network conduit even when IPC is available. 0: Use IPC when available; 1: Force network conduit",
       false);
