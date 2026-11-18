@@ -184,6 +184,10 @@ if(${ROCM_MAJOR_VERSION} LESS 7)
   endforeach()
 endif()
 
+foreach(_t IN LISTS FUNCTIONAL_TEST_TARGETS)
+  _rocshmem_set_native_link_jobs(${_t})
+endforeach()
+
 ###############################################################################
 # ASAN SETTINGS
 ###############################################################################
