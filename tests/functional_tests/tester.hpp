@@ -249,6 +249,8 @@
   X(TileGetWG4DStrided,             205)  \
   X(TilePutWave4DStrided,           206)  \
   X(TileGetWave4DStrided,           207)  \
+  X(HostPutmemSignal,               208)  \
+  X(HostPutmemSignalAdd,            209)  \
   X(DefaultCtx_WAVEPutNBI_DP,  500)  \
   X(DefaultCtx_AMO_Add_DP,     501)  \
   X(WAVEPutNBI_DP,             502)  \
