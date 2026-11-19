@@ -807,23 +807,6 @@ __device__ int IPCContext::reduce_scatter_wave(rocshmem_team_t team, T *dest,
 }
 
 template <typename T>
-__device__ void IPCContext::internal_put_broadcast_wave(T *dst, const T *src, int nelems, int pe_root, int pe_start,
-    int stride, int pe_size) {
-  if (my_pe == pe_root) {
-    int finish = pe_start + stride * pe_size;
-    for (int i = pe_start; i < finish; i += stride) {
-        put_nbi_wave(dst, src, nelems, i);
-    }
-  }
-}
-
-template <typename T>
-__device__ void IPCContext::internal_get_broadcast_wave(
-  T *dst, const T *src, int nelems, int pe_root) {
-    get_wave(dst, src, nelems, pe_root);
-}
-
-template <typename T>
 __device__ int IPCContext::broadcast_wave(rocshmem_team_t team,
                               T *dest, const T *source, int nelems, int PE_root) {
   if (dest == nullptr ||
@@ -831,50 +814,14 @@ __device__ int IPCContext::broadcast_wave(rocshmem_team_t team,
     team == ROCSHMEM_TEAM_INVALID)
     return ROCSHMEM_ERROR;
 
-  IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
-
-  int stride = team_obj->tinfo_wrt_world->stride;
-  int pe_start = team_obj->tinfo_wrt_world->pe_start;
-  int pe_size = team_obj->tinfo_wrt_world->size;
-  long *p_sync = team_obj->bcast_pSync;
-
-  // Passed pe_root is relative to team, convert to world root
-  int pe_root_world = team_obj->get_pe_in_world(PE_root);
-  internal_broadcast_wave<T>(dest, source, nelems, pe_root_world,
-                              pe_start, stride, pe_size, p_sync);
-
+  internal_broadcastmem_wave(team, dest, source, nelems * sizeof(T), PE_root);
   return ROCSHMEM_SUCCESS;
-}
-
-template <typename T>
-__device__ void IPCContext::internal_broadcast_wave(T *dst, const T *src, int nelems,
-                                      int pe_root, int pe_start,
-                                      int stride, int pe_size,
-                                      long *p_sync) {  // NOLINT(runtime/int)
-  if (constmem.num_pes < 4) {
-    internal_put_broadcast_wave<T>(dst, src, nelems, pe_root, pe_start, stride, pe_size);
-  } else {
-    internal_get_broadcast_wave<T>(dst, src, nelems, pe_root);
-  }
-
-  // Synchronize on completion of broadcast
-  internal_sync_wave(my_pe, pe_start, stride, pe_size, p_sync);
 }
 
 template <typename T>
 __device__ void IPCContext::broadcast_wg(rocshmem_team_t team, T *dst,
                                       const T *src, int nelems, int pe_root) {
-  IPCTeam *team_obj = reinterpret_cast<IPCTeam *>(team);
-
-  int stride = team_obj->tinfo_wrt_world->stride;
-  int pe_start = team_obj->tinfo_wrt_world->pe_start;
-  int pe_size = team_obj->tinfo_wrt_world->size;
-  long *p_sync = team_obj->bcast_pSync;
-
-  // Passed pe_root is relative to team, convert to world root
-  int pe_root_world = team_obj->get_pe_in_world(pe_root);
-  internal_broadcastmem_wg(dst, src, nelems * sizeof(T), pe_root_world, pe_start, stride,
-               pe_size, p_sync);
+  internal_broadcastmem_wg(team, dst, src, nelems * sizeof(T), pe_root);
 }
 
 template <typename T>
@@ -907,7 +854,7 @@ __device__ void IPCContext::alltoall_linear_wg(rocshmem_team_t team, T *dst,
   int pe_start = team_obj->tinfo_wrt_world->pe_start;
   int pe_size = team_obj->num_pes;
   int stride = team_obj->tinfo_wrt_world->stride;
-  long *pSync = team_obj->alltoall_pSync;
+  long *pSync = team_obj->barrier_pSync;
   int my_pe_in_team = team_obj->my_pe;
 
   // Have each PE put their designated data to the other PEs
@@ -933,7 +880,7 @@ __device__ void IPCContext::alltoall_linear_thread_puts_wg(rocshmem_team_t team,
   size_t alltoall_pSync_offset = (team_obj->alltoall_sequence_number % 2) * pe_size;
 
   int tid = get_flat_block_id();
-  int step_size = min(get_flat_block_size(), WF_SIZE);
+  int step_size = get_flat_block_size();
 
   // Have each PE put their designated data to the other PEs
   for (int j = tid; j < pe_size; j += step_size) {
@@ -1000,7 +947,10 @@ __device__ void IPCContext::fcollect_wg(rocshmem_team_t team, T *dst,
   return fcollect_linear_das<T>(team, dst, src, nelems, elem_offset, elem_count);
 #endif
 
-  fcollectmem_linear_wg(team, dst, src, nelems * sizeof(T));
+  // Route through the generic dispatcher so this path exercises the new
+  // thread-puts fast path (and its size/SDMA gating) instead of
+  // reimplementing it here.
+  fcollectmem_wg(team, dst, src, nelems * sizeof(T));
 }
 
 template <typename T>
@@ -1009,7 +959,7 @@ __device__ int IPCContext::fcollect_wave(rocshmem_team_t team, T *dst,
   if (dst == nullptr || src == nullptr || team == ROCSHMEM_TEAM_INVALID)
     return ROCSHMEM_ERROR;
 
-  fcollectmem_linear_wave(team, dst, src, nelems * sizeof(T));
+  internal_fcollectmem_wave(team, dst, src, nelems * sizeof(T));
 
   return ROCSHMEM_SUCCESS;
 }

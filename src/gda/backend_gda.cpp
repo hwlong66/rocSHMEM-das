@@ -843,8 +843,7 @@ void GDABackend::create_new_team([[maybe_unused]] Team *parent_team,
 
   setup_team_proxy_routes(new_team_obj);
 
-  /* Ensure every PE finishes clearing the reused pSync slot before the new
-   * team can issue remote signals. */
+  // Barrier to prevent kernel racing with hipMemsets
   if (new_team_comm != MPI_COMM_NULL) {
     NET_CHECK(mpilib_ftable_.Barrier(new_team_comm));
   } else {
@@ -852,7 +851,7 @@ void GDABackend::create_new_team([[maybe_unused]] Team *parent_team,
     world_ranks.reserve(num_pes);
     for (int i = 0; i < num_pes; i++) {
       world_ranks.push_back(team_info_wrt_world.pe_start +
-                            i * team_info_wrt_world.stride);
+                             i * team_info_wrt_world.stride);
     }
     backend_bootstr->groupBarrier(world_ranks);
   }

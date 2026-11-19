@@ -49,6 +49,7 @@ class GDATeam : public Team {
   int pool_index_{-1};
   uint64_t reduce_sequence_number = 0;
   uint64_t alltoall_sequence_number = 0;
+  uint64_t bcast_sequence_number = 0;
   uint64_t proxy_alltoall_sync_epoch = 1;
   uint64_t proxy_broadcast_sync_epoch = 1;
   uint64_t proxy_fcollect_sync_epoch = 1;
@@ -68,7 +69,6 @@ class GDATeam : public Team {
 #if defined(USE_DAS)
   // Only ordinary non-PXN WG broadcasts consume this ready state.
   long *bcast_ready{nullptr};
-  uint64_t bcast_sequence_number = 0;
   // Non-PXN WG fcollect never borrows another collective's synchronization.
   long *fcollect_ready{nullptr};
   long *fcollect_pSync{nullptr};
