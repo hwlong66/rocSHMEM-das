@@ -275,8 +275,6 @@ if(BUILD_CTESTS)
         set(_test_categories_yaml "${CMAKE_SOURCE_DIR}/tests/test_categories.yaml")
         include(${CMAKE_SOURCE_DIR}/tests/ApplyInstallTierLabels.cmake OPTIONAL)
         apply_tier_labels_build_and_install("${_test_categories_yaml}" "${INSTALL_CTEST_OUTPUT}")
-        # Hand comprehensive/full tiers of typed tests to their _typesfull twins        
-        split_types_full_tier_labels()
 
         # Install the generated install-time CTest file
         rocm_install(FILES "${INSTALL_CTEST_OUTPUT}"

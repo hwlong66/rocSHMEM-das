@@ -28,7 +28,6 @@
 #include <cerrno>
 #include <limits>
 #include <iostream>
-#include <sstream>
 #include <unordered_map>
 #include <algorithm>
 #include <rocshmem/rocshmem.hpp>
@@ -162,28 +161,6 @@ TesterArguments::TesterArguments(int argc, char *argv[]) {
       if (num_wf <= 0) {
         fprintf(stderr, "--num-wf must be a positive integer.\n");
         exit(-1);
-      }
-    } else if (arg == "-types") {
-      i++;
-      if (i >= argc) {
-        fprintf(stderr, "-types requires an argument (minimal|full|type1:type2:...)\n");
-        exit(-1);
-      }
-      std::string val = argv[i];
-      if (val == "full") {
-        type_coverage = TypeCoverage::Full;
-      } else if (val == "minimal") {
-        type_coverage = TypeCoverage::Minimal;
-      } else {
-        type_coverage = TypeCoverage::Custom;
-        std::stringstream ss(val);
-        std::string tok;
-        while (std::getline(ss, tok, ':'))
-          if (!tok.empty()) type_filter.insert(normalize_type_name(tok));
-        if (type_filter.empty()) {
-          fprintf(stderr, "-types: no types specified in '%s'\n", val.c_str());
-          exit(-1);
-        }
       }
     } else if (arg == "-localbuftype") {
       i++;
@@ -350,11 +327,6 @@ void TesterArguments::show_usage(std::string executable_name) {
   std::cout << "\t-bq <0|1> enable batch-boundary quiet (default: 1; disabled by -noverif)\n";
   std::cout << "\t-noverif|-nocheck disable buffer verification\n";
   std::cout << "\t--num-wf <number of wave-fronts per workgroup> (detected at runtime via HIP, overwrites -z if used)\n";
-  std::cout << "\t-types <minimal|full|type1:type2:...>  Type coverage mode (default: minimal)\n";
-  std::cout << "\t    minimal  - run the default type subset for each test\n";
-  std::cout << "\t    full     - run all compiled types for each test\n";
-  std::cout << "\t    t1:t2:... - run only the specified types (e.g. -types int:float:char)\n";
-  std::cout << "\t                multi-word types may use underscores: -types unsigned_int:long_long\n";
   std::cout << "\t-single create one tester per test, preferring float\n";
 }
 
