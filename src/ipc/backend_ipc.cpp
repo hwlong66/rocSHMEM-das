@@ -35,6 +35,7 @@
 #include "mpi_instance.hpp"
 #include "log.hpp"
 #include "memory/default_allocator.hpp"
+#include "memory/p2p_internode.hpp"
 #include "memory/hip_allocator_vmm_common.hpp"
 #include "memfabric/pod_detection.hpp"
 
@@ -166,6 +167,21 @@ IPCBackend::~IPCBackend() {
 
 int IPCBackend::backend_can_run(MPI_Comm comm, TcpBootstrap* bootstrap) {
   int ret = ROCSHMEM_ERROR;
+
+  // Supernode (MNVL): PEs on different nodes are reachable through IPC
+  // fabric handles, so the whole world only has to fit in one MNVL domain.
+  if (envvar::ipc_mnvl == 1) {
+    int world_size = 0;
+    if (comm != MPI_COMM_NULL) {
+      mpilib_ftable_.Comm_size(comm, &world_size);
+    } else if (bootstrap != nullptr) {
+      world_size = bootstrap->getNranks();
+    }
+    if (world_size > 0 && world_size <= envvar::ipc_mnvl_npes) {
+      return ROCSHMEM_SUCCESS;
+    }
+    return ROCSHMEM_ERROR;
+  }
 
   /*
    * A heap exported with hipMemHandleTypeFabric is addressable by every device
@@ -424,16 +440,14 @@ void IPCBackend::initIPC() {
   const auto &heap_bases{heap.get_heap_bases()};
 
   ipcImpl.ipcHostInit(my_pe, heap_bases,
-                      backend_comm);
-  ipcImpl.heap_size = heap.get_size();
+                      backend_comm, heap.get_size());
 }
 
 void IPCBackend::initIPC(TcpBootstrap *bootstr) {
   const auto &heap_bases{heap.get_heap_bases()};
 
   ipcImpl.ipcHostInit(my_pe, heap_bases,
-                      bootstr);
-  ipcImpl.heap_size = heap.get_size();
+                      bootstr, heap.get_size());
 }
 
 void IPCBackend::global_exit(int status) {
@@ -483,6 +497,9 @@ void IPCBackend::setup_wrk_sync_buffers() {
   /* Round up so the alignment guards in the carve functions cannot overflow it. */
   wrk_sync_pool_size_ =
       __builtin_align_up(wrk_sync_pool_size_, wrk_sync_pool_alignment);
+  if (ipcImpl.mnvl_enabled) {
+    wrk_sync_pool_size_ = __builtin_align_up(wrk_sync_pool_size_, kMnvlAlignment);
+  }
 
   /**
    * Allocate a buffer of size wrk_sync_pool_size_, using fine-grained
@@ -492,6 +509,25 @@ void IPCBackend::setup_wrk_sync_buffers() {
                                     wrk_sync_pool_size_);
   assert(wrk_sync_pool_);
   wrk_sync_pool_top_ = wrk_sync_pool_;
+
+  if (ipcImpl.mnvl_enabled) {
+    std::vector<hsa_ext_rpc_memory_t> handles(num_pes);
+    CHECK_HIP(p2pExportInterNodeBuffer(wrk_sync_pool_, wrk_sync_pool_size_, &handles[my_pe]));
+    if (backend_comm != MPI_COMM_NULL) {
+      mpilib_ftable_.Allgather(MPI_IN_PLACE, sizeof(handles[0]), MPI_CHAR,
+                              handles.data(), sizeof(handles[0]), MPI_CHAR, backend_comm);
+    } else {
+      backend_bootstr->allGather(handles.data(), sizeof(handles[0]));
+    }
+
+    const size_t bases_size =
+        __builtin_align_up(num_pes * sizeof(*wrk_sync_pool_bases_), kMnvlAlignment);
+    psync_allocator_->allocate(reinterpret_cast<void **>(&wrk_sync_pool_bases_), bases_size);
+    assert(wrk_sync_pool_bases_);
+    CHECK_HIP(p2pImportInterNodeBuffers(handles.data(), num_pes, my_pe, hip_dev_id,
+                                       wrk_sync_pool_, wrk_sync_pool_bases_));
+    return;
+  }
 
   /*
    * Allocate a c-array to hold the IPC handles
@@ -543,7 +579,11 @@ void IPCBackend::setup_wrk_sync_buffers() {
 void IPCBackend::cleanup_wrk_sync_buffer() {
   for (int i = 0; i < num_pes; i++) {
     if (i != my_pe) {
-      CHECK_HIP(psync_allocator_->CloseIpcHandle(wrk_sync_pool_bases_[i]));
+      if (ipcImpl.mnvl_enabled) {
+        CHECK_HIP(p2pFreeInterNodeBuffer(wrk_sync_pool_bases_[i]));
+      } else {
+        CHECK_HIP(psync_allocator_->CloseIpcHandle(wrk_sync_pool_bases_[i]));
+      }
     }
   }
   psync_allocator_->deallocate(wrk_sync_pool_bases_);

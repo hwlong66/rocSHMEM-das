@@ -31,6 +31,7 @@ target_sources(
     single_heap.cpp
     memory_allocator.cpp
     dlmalloc.cpp
+    p2p_internode.cpp
 )
 
 # Add VMM POSIX allocator when the HIP version supports it (ROCm 7.2+)

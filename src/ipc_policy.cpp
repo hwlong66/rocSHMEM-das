@@ -25,6 +25,8 @@
 #include "ipc_policy.hpp"
 
 #include <algorithm>
+#include <numeric>
+#include "memory/p2p_internode.hpp"
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
 #include "memory/default_allocator.hpp"
 #include "backend_bc.hpp"
@@ -37,8 +39,74 @@
 
 namespace rocshmem {
 
+namespace {
+
+int getMnvlPesPerSupernode() {
+  const int num_pes = envvar::ipc_mnvl_npes;
+  if (num_pes != 4 && num_pes != 16 && num_pes != 32) {
+    fprintf(stderr,
+            "ROCSHMEM_IPC_MNVL_NPES must be one of 4, 16, or 32 (got %d)\n",
+            num_pes);
+    abort();
+  }
+  return num_pes;
+}
+
+std::vector<int> getMnvlRanks(int my_pe, int num_pes) {
+  const int mnvl_npes = getMnvlPesPerSupernode();
+  const int first_pe = (my_pe / mnvl_npes) * mnvl_npes;
+  const int last_pe = std::min(first_pe + mnvl_npes, num_pes);
+  std::vector<int> ranks(last_pe - first_pe);
+  std::iota(ranks.begin(), ranks.end(), first_pe);
+  return ranks;
+}
+
+template <typename ExchangeHandles>
+void initMnvlHeap(IpcOnImpl &ipc, int my_pe, int num_pes, char *local_base,
+                  ExchangeHandles exchange_handles) {
+  const auto ranks = getMnvlRanks(my_pe, num_pes);
+  ipc.shm_size = ranks.size();
+  ipc.shm_rank = my_pe - ranks.front();
+
+  std::vector<hsa_ext_rpc_memory_t> handles(ipc.shm_size);
+  CHECK_HIP(p2pExportInterNodeBuffer(local_base, ipc.heap_size, &handles[ipc.shm_rank]));
+  exchange_handles(handles.data(), sizeof(handles[0]), ranks);
+
+  CHECK_HIP(hipMalloc(reinterpret_cast<void **>(&ipc.ipc_bases),
+                      ranks.size() * sizeof(*ipc.ipc_bases)));
+  int device;
+  CHECK_HIP(hipGetDevice(&device));
+  CHECK_HIP(p2pImportInterNodeBuffers(handles.data(), ipc.shm_size, ipc.shm_rank,
+                                     device, local_base, ipc.ipc_bases));
+
+  if (!(envvar::disable_mixed_ipc || envvar::ro::disable_ipc || envvar::disable_ipc)) {
+    ipc.ipcDetectPattern(ranks.data(), ipc.shm_size);
+    const size_t bytes = ranks.size() * sizeof(int);
+    CHECK_HIP(hipMalloc(reinterpret_cast<void **>(&ipc.pes_with_ipc_avail), bytes));
+    CHECK_HIP(hipMemcpy(ipc.pes_with_ipc_avail, ranks.data(), bytes, hipMemcpyHostToDevice));
+  }
+}
+
+}  // namespace
+
 __host__ void IpcOnImpl::ipcHostInit(int my_pe, const HEAP_BASES_T &heap_bases,
-                                     MPI_Comm thread_comm) {
+                                     MPI_Comm thread_comm, size_t allocation_size) {
+  mnvl_enabled = allocation_size != 0 && envvar::ipc_mnvl == 1;
+  heap_size = allocation_size;
+  if (mnvl_enabled) {
+    int num_pes = 0;
+    mpilib_ftable_.Comm_size(thread_comm, &num_pes);
+    initMnvlHeap(*this, my_pe, num_pes, heap_bases[my_pe],
+                 [thread_comm, my_pe](hsa_ext_rpc_memory_t *handles, size_t handle_size,
+                                           const std::vector<int> &ranks) {
+                   MPI_Comm mnvl_comm;
+                   mpilib_ftable_.Comm_split(thread_comm, ranks.front(), my_pe, &mnvl_comm);
+                   mpilib_ftable_.Allgather(MPI_IN_PLACE, handle_size, MPI_CHAR,
+                                           handles, handle_size, MPI_CHAR, mnvl_comm);
+                   mpilib_ftable_.Comm_free(&mnvl_comm);
+                 });
+    return;
+  }
   MPI_Comm shmcomm;
   std::vector<int> ipc_ranks;
 
@@ -189,7 +257,17 @@ __host__ void IpcOnImpl::ipcHostInit(int my_pe, const HEAP_BASES_T &heap_bases,
 }
 
 __host__ void IpcOnImpl::ipcHostInit(int my_pe, const HEAP_BASES_T &heap_bases,
-                                     TcpBootstrap *bootstr) {
+                                     TcpBootstrap *bootstr, size_t allocation_size) {
+  mnvl_enabled = allocation_size != 0 && envvar::ipc_mnvl == 1;
+  heap_size = allocation_size;
+  if (mnvl_enabled) {
+    initMnvlHeap(*this, my_pe, bootstr->getNranks(), heap_bases[my_pe],
+                 [bootstr](hsa_ext_rpc_memory_t *handles, size_t handle_size,
+                           const std::vector<int> &ranks) {
+                   bootstr->groupAllGather(handles, handle_size, ranks);
+                 });
+    return;
+  }
   // Check if we should use pod-based detection (for VMM Fabric allocator)
   HIPAllocator *allocator = get_default_allocator();
   bool use_pod_detection = (allocator->get_type() == AllocatorTypeVMMFabric);
@@ -276,7 +354,11 @@ __host__ void IpcOnImpl::ipcHostStop() {
 
   for (int i = 0; i < shm_size; i++) {
     if (i != shm_rank) {
-      CHECK_HIP(allocator->CloseIpcHandle(ipc_bases[i]));
+      if (mnvl_enabled) {
+        CHECK_HIP(p2pFreeInterNodeBuffer(ipc_bases[i]));
+      } else {
+        CHECK_HIP(allocator->CloseIpcHandle(ipc_bases[i]));
+      }
     }
   }
   CHECK_HIP(hipFree(ipc_bases));
@@ -290,14 +372,14 @@ __host__ void IpcOnImpl::ipcHostStop() {
 #if defined(USE_SDMA)
 
 __host__ void IpcSdmaImpl::ipcHostInit(int my_pe, const HEAP_BASES_T &heap_bases,
-                                       MPI_Comm thread_comm) {
-  IpcOnImpl::ipcHostInit(my_pe, heap_bases, thread_comm);
+                                       MPI_Comm thread_comm, size_t allocation_size) {
+  IpcOnImpl::ipcHostInit(my_pe, heap_bases, thread_comm, allocation_size);
   sdmaImpl_.sdmaHostInit(my_pe, shm_size, shm_rank);
 }
 
 __host__ void IpcSdmaImpl::ipcHostInit(int my_pe, const HEAP_BASES_T &heap_bases,
-                                       TcpBootstrap *bootstrap) {
-  IpcOnImpl::ipcHostInit(my_pe, heap_bases, bootstrap);
+                                       TcpBootstrap *bootstrap, size_t allocation_size) {
+  IpcOnImpl::ipcHostInit(my_pe, heap_bases, bootstrap, allocation_size);
   sdmaImpl_.sdmaHostInit(my_pe, shm_size, shm_rank);
 }
 

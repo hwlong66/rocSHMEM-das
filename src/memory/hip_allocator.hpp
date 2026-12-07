@@ -434,7 +434,7 @@ private:
 
   static hipError_t malloc_with_flags(void** ptr, size_t size) {
 #if HIP_VERSION >= 60325521
-    static const bool xdp_enabled = is_xdp_enabled();
+    static const bool xdp_enabled = envvar::ipc_mnvl != 1 && is_xdp_enabled();
     if (xdp_enabled) {
       const hipError_t result = hipExtMallocWithFlags(ptr, size, hipDeviceMallocUncachedXdp);
       if (result == hipSuccess) {

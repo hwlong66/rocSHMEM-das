@@ -3603,12 +3603,17 @@ RS_STREAM_ARITH(double)
 #undef REDUCE_SCATTER_STREAM_KERNEL
 // clang-format on
 
-__device__ ATTR_NO_INLINE uint64_t rocshmem_get_p2p_ptr(void *dest, int rank, int dst_rank){
-#ifdef USE_IPC
-  return static_cast<IPCContext*>(ROCSHMEM_CTX_DEFAULT.ctx_opaque)->get_p2p_ptr(dest, rank, dst_rank);
+__device__ ATTR_NO_INLINE uint64_t rocshmem_get_p2p_ptr(void *dest, int rank, int dst_rank) {
+  [[maybe_unused]] const auto type = constmem.backend_type;
+#if defined(USE_IPC)
+  if (type == BackendType::IPC_BACKEND) {
+    return static_cast<IPCContext *>(ROCSHMEM_CTX_DEFAULT.ctx_opaque)->get_p2p_ptr(dest, rank, dst_rank);
+  }
 #endif
-#ifdef GDA_MLX5
-  return static_cast<GDAContext*>(ROCSHMEM_CTX_DEFAULT.ctx_opaque)->get_p2p_ptr(dest, rank, dst_rank);
+#if defined(USE_GDA)
+  if (type == BackendType::GDA_BACKEND) {
+    return static_cast<GDAContext *>(ROCSHMEM_CTX_DEFAULT.ctx_opaque)->get_p2p_ptr(dest, rank, dst_rank);
+  }
 #endif
   return 0;
 }

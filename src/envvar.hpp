@@ -511,6 +511,8 @@ namespace envvar {
     extern const var<std::string> heap_allocator_type;
     extern const var<size_t> max_num_teams;
     extern const var<std::string> backend;
+    extern const var<int> ipc_mnvl;
+    extern const var<int> ipc_mnvl_npes;
     extern const var<bool> disable_mixed_ipc;
     extern const var<bool> disable_ipc;
     extern const var<bool> disable_rccl;

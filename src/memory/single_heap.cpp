@@ -29,6 +29,7 @@
 
 #include "dlmalloc.hpp"
 #include "default_allocator.hpp"
+#include "p2p_internode.hpp"
 
 namespace rocshmem {
 
@@ -37,7 +38,11 @@ HIPAllocator *default_allocator_{nullptr};
 SingleHeap::SingleHeap() {
 
   allocator_ = get_default_allocator();
-  heap_mem_ = new HeapMemoryType(*allocator_, envvar::heap_size.get_value());
+  size_t heap_size = envvar::heap_size.get_value();
+  if (envvar::ipc_mnvl == 1) {
+    heap_size = __builtin_align_up(heap_size, kMnvlAlignment);
+  }
+  heap_mem_ = new HeapMemoryType(*allocator_, heap_size);
   assert(heap_mem_ != nullptr);
 
   strat_ = new DLAllocatorStrategy<HeapMemoryType>(static_cast<HeapMemoryType *>(heap_mem_));

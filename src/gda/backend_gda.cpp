@@ -307,11 +307,10 @@ void GDABackend::setup_ipc() {
   const auto &heap_bases{heap.get_heap_bases()};
 
   if (MPI_COMM_NULL != backend_comm)
-    ipcImpl.ipcHostInit(my_pe, heap_bases, backend_comm);
+    ipcImpl.ipcHostInit(my_pe, heap_bases, backend_comm, heap.get_size());
   else
-    ipcImpl.ipcHostInit(my_pe, heap_bases, backend_bootstr);
+    ipcImpl.ipcHostInit(my_pe, heap_bases, backend_bootstr, heap.get_size());
 
-  ipcImpl.heap_size = heap.get_size();
 }
 
 void GDABackend::cleanup_ipc() {

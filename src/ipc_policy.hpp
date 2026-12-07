@@ -83,6 +83,7 @@ class IpcOnImpl {
 
   int shm_size{0};
 
+  bool mnvl_enabled{false};
   char **ipc_bases{nullptr};
 
   /**
@@ -113,10 +114,10 @@ class IpcOnImpl {
   int ipc_stride{0};    // 0 = pattern invalid
 
   __host__ void ipcHostInit(int my_pe, const HEAP_BASES_T &heap_bases,
-                            MPI_Comm thread_comm);
+                            MPI_Comm thread_comm, size_t allocation_size = 0);
 
   __host__ void ipcHostInit(int my_pe, const HEAP_BASES_T &heap_bases,
-                            TcpBootstrap *bootstrap);
+                            TcpBootstrap *bootstrap, size_t allocation_size = 0);
 
   __host__ void ipcHostStop();
 
@@ -159,6 +160,9 @@ class IpcOnImpl {
 
   void initFrom(const IpcOnImpl &other) {
     ipc_bases = other.ipc_bases;
+    mnvl_enabled = other.mnvl_enabled;
+    ipc_first_pe = other.ipc_first_pe;
+    ipc_stride = other.ipc_stride;
     heap_size = other.heap_size;
     shm_size = other.shm_size;
     shm_rank = other.shm_rank;
@@ -390,10 +394,10 @@ class IpcSdmaImpl : public IpcOnImpl {
   }
 
   __host__ void ipcHostInit(int my_pe, const HEAP_BASES_T &heap_bases,
-                            MPI_Comm thread_comm);
+                            MPI_Comm thread_comm, size_t allocation_size = 0);
 
   __host__ void ipcHostInit(int my_pe, const HEAP_BASES_T &heap_bases,
-                            TcpBootstrap *bootstrap);
+                            TcpBootstrap *bootstrap, size_t allocation_size = 0);
 
   __host__ void ipcHostStop();
 
@@ -492,6 +496,7 @@ class IpcOffImpl {
 
   uint32_t shm_size{0};
 
+  bool mnvl_enabled{false};
   char **ipc_bases{nullptr};
 
   size_t heap_size{0};
@@ -509,10 +514,10 @@ class IpcOffImpl {
   }
 
   __host__ void ipcHostInit(int my_pe, const HEAP_BASES_T &heap_bases,
-                            MPI_Comm thread_comm) {}
+                            MPI_Comm thread_comm, size_t allocation_size = 0) {}
 
   __host__ void ipcHostInit(int my_pe, const HEAP_BASES_T &heap_bases,
-                            TcpBootstrap *bootstrap){}
+                            TcpBootstrap *bootstrap, size_t allocation_size = 0){}
 
   __host__ void ipcHostStop() {}
 

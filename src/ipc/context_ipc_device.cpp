@@ -285,6 +285,17 @@ __device__ uint64_t IPCContext::get_p2p_ptr(void *dest, int rank, int dst_rank){
   if (rank == dst_rank)
     return reinterpret_cast<uint64_t>(dest);
 
+  if (ipcImpl_.mnvl_enabled) {
+    int local_src{-1};
+    int local_dst{-1};
+    if (!ipcImpl_.isIpcAvailable(constmem.my_pe, rank, &local_src) ||
+        !ipcImpl_.isIpcAvailable(constmem.my_pe, dst_rank, &local_dst)) {
+      return 0;
+    }
+    const auto offset = reinterpret_cast<char *>(dest) - ipcImpl_.ipc_bases[local_src];
+    return reinterpret_cast<uint64_t>(ipcImpl_.ipc_bases[local_dst] + offset);
+  }
+
   int local_ranks = ipcImpl_.shm_size;
   int node_src = rank / local_ranks;
   int node_dst = dst_rank / local_ranks;

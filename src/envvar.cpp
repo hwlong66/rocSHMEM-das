@@ -156,6 +156,10 @@ namespace envvar {
     const var<bool> disable_pxn("DISABLE_PXN",
       "Disable same-NIC proxy routing for GDA collectives. 0: enable PXN; 1: disable PXN",
       true);
+    const var<int> ipc_mnvl("IPC_MNVL",
+      "Enable HSA fabric IPC within a supernode (0: disabled, 1: enabled)", 0);
+    const var<int> ipc_mnvl_npes("IPC_MNVL_NPES",
+      "Number of consecutive PEs in a supernode (4, 16, or 32)", 32);
     const var<bool> disable_mixed_ipc("DISABLE_MIXED_IPC",
       "Defines whether to force using the network conduit even when IPC is available. 0: Use IPC when available; 1: Force network conduit",
       false);
