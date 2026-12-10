@@ -31,6 +31,8 @@
 
 #include <cstdio>
 #include <cassert>
+#include <cstdint>
+#include <type_traits>
 #include <vector>
 
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
@@ -41,6 +43,10 @@
 #include "log.hpp"
 
 namespace rocshmem {
+
+// Fetch, Set and Swap use same-width integers to preserve floating-point bits.
+template <typename T>
+using AtomicBits = std::conditional_t<sizeof(T) == sizeof(uint64_t), uint64_t, uint32_t>;
 
 #define LIKELY(X)   __builtin_expect(X, 1)
 #define UNLIKELY(X) __builtin_expect(X, 0)

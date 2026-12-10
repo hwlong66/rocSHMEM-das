@@ -15,7 +15,7 @@ __device__ __forceinline__ bool IsWorldMembership(int pe_start, int stride, int 
 
 /** @brief Return whether a team has one selected proxy in multiple IPC domains. */
 __device__ __forceinline__ bool HasInTeamProxyRoute(const GDATeam *team) {
-  return team != nullptr && team->in_team_proxy_ipc_domain_count > 1;
+  return team != nullptr && team->in_team_ipc_domain_count > 1;
 }
 
 /**
@@ -98,7 +98,7 @@ struct ProxyTeamView {
 
   __device__ int domain_first(int domain) const {
     return is_world ? constmem.world_proxy_ipc_domain_first_pes[domain]
-                    : team->in_team_proxy_ipc_domain_first_pes[domain];
+                    : team->in_team_ipc_domain_first_pes[domain];
   }
 
   __device__ int domain_end(int domain) const {
@@ -115,7 +115,7 @@ __device__ inline ProxyTeamView GetProxyTeamView(const GDATeam *team, int pe_sta
   const bool world = IsWorldMembership(pe_start, stride, pe_size);
 
   return {team, world,
-          world ? constmem.world_proxy_ipc_domain_count : (team != nullptr ? team->in_team_proxy_ipc_domain_count : 0)};
+          world ? constmem.world_proxy_ipc_domain_count : (team != nullptr ? team->in_team_ipc_domain_count : 0)};
 }
 
 struct ProxyDomainMembers {
@@ -173,7 +173,6 @@ struct ProxyDataRouteCandidates {
   int source_end;
   int target_first;
   int target_end;
-  bool require_matching_nic;
   int fixed_source{-1};  // Required source world PE; -1 allows any eligible source endpoint.
   int fixed_target{-1};  // Required target world PE; -1 allows any eligible target endpoint.
   int preferred_source{-1};  // Actual input owner; prefer it only when both endpoints can communicate.
@@ -195,7 +194,7 @@ __device__ __forceinline__ bool IsProxyDataMember(const GDATeam *team, int pe) {
 enum class ProxyTransferKind { Unavailable, Ipc, Rdma, Proxy };
 
 /** @brief Classify real endpoints without assuming identical GPU/NIC layouts across nodes. */
-__device__ inline ProxyTransferKind ClassifyProxyTransfer(int source, int target, bool require_matching_nic) {
+__device__ inline ProxyTransferKind ClassifyProxyTransfer(int source, int target) {
   if (source < 0 || target < 0 || source >= constmem.num_pes || target >= constmem.num_pes) {
     return ProxyTransferKind::Unavailable;
   }
@@ -209,16 +208,26 @@ __device__ inline ProxyTransferKind ClassifyProxyTransfer(int source, int target
     }
   }
 
-  if (constmem.world_proxy_nic_layout_available &&
-      (!require_matching_nic || AreProxyNicsCompatible(constmem.world_proxy_pe_nic_name_ids[source],
-                                                       constmem.world_proxy_pe_nic_name_ids[target]))) {
+  if (constmem.world_proxy_pe_nic_map_available &&
+      AreProxyNicsCompatible(constmem.world_proxy_pe_nic_name_ids[source],
+                             constmem.world_proxy_pe_nic_name_ids[target])) {
     return ProxyTransferKind::Rdma;
   }
 
   return ProxyTransferKind::Proxy;
 }
 
-// All planners share membership, NIC filtering and endpoint exclusion.
+/**
+ * @brief Check whether a world PE is eligible as a proxy data endpoint.
+ *
+ * A null team allows any world PE. Negative fixed_pe and nic values disable
+ * their respective filters. With compatible_group enabled, nic matches any
+ * compatible NIC. Otherwise it matches the exact NIC ID.
+ *
+ * used lists already assigned world PEs to exclude. Pass nullptr with
+ * used_count == 0 for an empty list. A positive count requires that many
+ * readable entries.
+ */
 __device__ inline bool IsProxyDataEndpoint(const GDATeam *team, int pe, int nic, int fixed_pe,
                                            bool compatible_group, const int *used, int used_count) {
   // Enforce the fixed world PE and team membership before accessing its NIC mapping.
@@ -243,6 +252,12 @@ __device__ inline bool IsProxyDataEndpoint(const GDATeam *team, int pe, int nic,
   return true;
 }
 
+/**
+ * @brief Count eligible proxy data endpoints in the world PE range [first, end).
+ *
+ * Applies the same filters as IsProxyDataEndpoint to each PE in the range.
+ * By default, the NIC filter uses an exact match and no PEs are excluded by used.
+ */
 __device__ inline int CountProxyDataEndpoints(
     const GDATeam *team, int first, int end, int nic, int fixed_pe,
     bool compatible_group = false, const int *used = nullptr, int used_count = 0) {
@@ -291,7 +306,7 @@ __device__ inline void InitProxyEndpointCounts(
       uint64_t targets = 0;
 
       for (int target = 0; target < nics; target++) {
-        if (!candidates.require_matching_nic || AreProxyNicsCompatible(nic, target)) {
+        if (AreProxyNicsCompatible(nic, target)) {
           targets |= uint64_t{1} << target;
         }
       }
@@ -307,13 +322,13 @@ __device__ inline void InitProxyEndpointCounts(
  */
 __device__ __forceinline__ ProxyDataRoute SelectProxyDataRouteImpl(const GDATeam *team, int source_first,
                                                                    int source_end, int target_first, int target_end,
-                                                                   bool require_matching_nic, int fixed_source,
+                                                                   int fixed_source,
                                                                    int fixed_target, uint64_t transfer_index,
                                                                    const int *used_sources, const int *used_targets,
                                                                    int used_count,
                                                                    const ProxyEndpointCounts *cached_counts) {
   // Dynamic selection requires a complete mapping and valid world-PE ranges.
-  if (!constmem.world_proxy_nic_layout_available || source_first < 0 || target_first < 0 ||
+  if (!constmem.world_proxy_pe_nic_map_available || source_first < 0 || target_first < 0 ||
       source_end > constmem.num_pes || target_end > constmem.num_pes) {
     return {};
   }
@@ -342,7 +357,7 @@ __device__ __forceinline__ ProxyDataRoute SelectProxyDataRouteImpl(const GDATeam
 
     // Only compatible source NICs with remaining endpoints receive a turn.
     for (int nic = 0; nic < constmem.world_proxy_nic_name_count; nic++) {
-      if (!require_matching_nic || AreProxyNicsCompatible(nic, target_nic)) {
+      if (AreProxyNicsCompatible(nic, target_nic)) {
         const int count = cached_counts != nullptr ? cached_counts->source[nic] :
             CountProxyDataEndpoints(team, source_first, source_end, nic, fixed_source,
                                     false, used_sources, used_count);
@@ -359,7 +374,7 @@ __device__ __forceinline__ ProxyDataRoute SelectProxyDataRouteImpl(const GDATeam
     const uint64_t round = transfer_index / groups;
 
     for (int nic = 0; nic < constmem.world_proxy_nic_name_count; nic++) {
-      if (require_matching_nic && !AreProxyNicsCompatible(nic, target_nic)) {
+      if (!AreProxyNicsCompatible(nic, target_nic)) {
         continue;
       }
 
@@ -388,7 +403,7 @@ __device__ __forceinline__ ProxyDataRoute SelectProxyDataRouteImpl(const GDATeam
   if (cached_counts == nullptr) {
     InitProxyEndpointCounts(
         {team, source_first, source_end, target_first, target_end,
-         require_matching_nic, fixed_source, fixed_target},
+         fixed_source, fixed_target},
         local_counts, used_sources, used_targets, used_count);
     cached_counts = &local_counts;
   }
@@ -453,7 +468,7 @@ __device__ __forceinline__ ProxyDataRoute SelectProxyDataRouteImpl(const GDATeam
   }
 
   // Beyond mask capacity, enumerate same-name pairs or all pairs under the plane policy.
-  const bool diagonal = require_matching_nic && !constmem.proxy_network_planes_enabled;
+  const bool diagonal = !constmem.proxy_network_planes_enabled;
   const int pairs = diagonal ? nics : nics * nics;
   int groups = 0;
 
@@ -462,7 +477,7 @@ __device__ __forceinline__ ProxyDataRoute SelectProxyDataRouteImpl(const GDATeam
     const int target_nic = diagonal ? pair : pair % nics;
     const int sources = cached_counts->source[source_nic];
 
-    if (require_matching_nic && !AreProxyNicsCompatible(source_nic, target_nic)) {
+    if (!AreProxyNicsCompatible(source_nic, target_nic)) {
       continue;
     }
 
@@ -482,7 +497,7 @@ __device__ __forceinline__ ProxyDataRoute SelectProxyDataRouteImpl(const GDATeam
     const int target_nic = diagonal ? pair : pair % nics;
     const int sources = cached_counts->source[source_nic];
 
-    if (require_matching_nic && !AreProxyNicsCompatible(source_nic, target_nic)) {
+    if (!AreProxyNicsCompatible(source_nic, target_nic)) {
       continue;
     }
 
@@ -520,7 +535,7 @@ __device__ __forceinline__ ProxyDataRoute SelectProxyDataRoute(const ProxyDataRo
   // remain authoritative, including for subsequent parallel lanes.
   const int source = candidates.preferred_source;
   const int target = candidates.preferred_target;
-  const auto kind = ClassifyProxyTransfer(source, target, candidates.require_matching_nic);
+  const auto kind = ClassifyProxyTransfer(source, target);
 
   // Keep eligible IPC endpoints in both modes; prefer direct RDMA only in auto mode.
   if ((kind == ProxyTransferKind::Ipc ||
@@ -545,14 +560,13 @@ __device__ __forceinline__ ProxyDataRoute SelectProxyDataRoute(const ProxyDataRo
     // Offset by the target's compatible-member ordinal to spread adjacent tasks across proxies.
     for (int pe = candidates.target_first; pe < candidates.fixed_target; pe++) {
       transfer_index += IsProxyDataMember(candidates.team, pe) &&
-                        (!candidates.require_matching_nic ||
-                         AreProxyNicsCompatible(constmem.world_proxy_pe_nic_name_ids[pe], target_nic));
+                        AreProxyNicsCompatible(constmem.world_proxy_pe_nic_name_ids[pe], target_nic);
     }
   }
 
   // Select a compatible NIC pair, then proxy PEs, honoring fixed and excluded endpoints.
   return SelectProxyDataRouteImpl(candidates.team, candidates.source_first, candidates.source_end,
-                                  candidates.target_first, candidates.target_end, candidates.require_matching_nic,
+                                  candidates.target_first, candidates.target_end,
                                   candidates.fixed_source, candidates.fixed_target, transfer_index,
                                   used_sources, used_targets, used_count, cached_counts);
 }
@@ -568,7 +582,7 @@ __device__ inline __noinline__ int BuildProxyDataRouteLanes(
     int capacity, int *source_pes, int *target_pes) {
   const int nics = constmem.world_proxy_nic_name_count;
 
-  if (!constmem.world_proxy_nic_layout_available || capacity <= 0 ||
+  if (!constmem.world_proxy_pe_nic_map_available || capacity <= 0 ||
       nics <= 0 || nics > ROCSHMEM_PROXY_MAX_NIC_NAMES ||
       candidates.source_first < 0 || candidates.source_end > constmem.num_pes ||
       candidates.target_first < 0 || candidates.target_end > constmem.num_pes) {
@@ -610,9 +624,9 @@ __device__ inline int GetValidatedDomainProxy(const GDATeam *team, int domain_fi
   }
 
   if (team != nullptr) {
-    for (int domain = 0; domain < team->in_team_proxy_ipc_domain_count; domain++) {
-      if (team->in_team_proxy_ipc_domain_first_pes[domain] == domain_first) {
-        return team->in_team_proxy_pes[domain];
+    for (int domain = 0; domain < team->in_team_ipc_domain_count; domain++) {
+      if (team->in_team_ipc_domain_first_pes[domain] == domain_first) {
+        return team->in_team_sync_proxy_pes[domain];
       }
     }
   }
@@ -640,7 +654,7 @@ __device__ inline ProxyTransferPlan PlanProxyTransfer(
   candidates.preferred_target = target;
   ProxyDataRoute route;
 
-  if (constmem.world_proxy_nic_layout_available) {
+  if (constmem.world_proxy_pe_nic_map_available) {
     route = SelectProxyDataRoute(candidates, operation);
   } else {
     route = {GetValidatedDomainProxy(candidates.team, candidates.source_first),
@@ -659,7 +673,7 @@ __device__ inline ProxyTransferPlan PlanProxyTransfer(
   const bool stage = route.source_pe != source;
   const bool distribute = route.target_pe != target;
   const auto kind = stage || distribute ? ProxyTransferKind::Proxy :
-      ClassifyProxyTransfer(source, target, candidates.require_matching_nic);
+      ClassifyProxyTransfer(source, target);
 
   return {kind, route, stage, distribute};
 }
@@ -737,7 +751,7 @@ __device__ __forceinline__ ProxyTransferStep GetProxyTransferStep(
   return {};
 }
 
-// Build data candidates without modifying the fixed synchronization layout.
+/** @brief Build data candidates without modifying the fixed synchronization layout. */
 __device__ __forceinline__ ProxyDataRoute SelectTeamProxyDataRoute(const GDATeam *team, int source_first,
                                                                    int target_first, uint64_t transfer_index,
                                                                    int source_owner = -1, int target_owner = -1) {
@@ -745,15 +759,15 @@ __device__ __forceinline__ ProxyDataRoute SelectTeamProxyDataRoute(const GDATeam
   if (source_owner >= 0 && target_owner >= 0) {
     return PlanProxyTransfer(
         {team, source_first, WorldProxyIpcDomainEnd(source_first),
-         target_first, WorldProxyIpcDomainEnd(target_first), constmem.pxn_enabled},
+         target_first, WorldProxyIpcDomainEnd(target_first)},
         source_owner, target_owner, transfer_index).route;
   }
 
   // Without owner hints, select eligible proxies using the complete NIC mapping.
-  if (constmem.world_proxy_nic_layout_available) {
+  if (constmem.world_proxy_pe_nic_map_available) {
     return SelectProxyDataRoute(
         {team, source_first, WorldProxyIpcDomainEnd(source_first),
-         target_first, WorldProxyIpcDomainEnd(target_first), constmem.pxn_enabled}, transfer_index);
+         target_first, WorldProxyIpcDomainEnd(target_first)}, transfer_index);
   }
 
   // An incomplete mapping uses the fixed domain proxies validated during initialization.
@@ -776,24 +790,31 @@ __device__ inline bool IsProxyNicGroupRepresentative(int nic) {
 }
 
 struct ProxyNicGroupSelection {
-  int nic{-1};
-  uint64_t round{0};
+  int nic{-1};        // Representative NIC ID of the selected group, or -1 if none is available.
+  uint64_t round{0};  // Round-robin position for selecting a NIC and PE within the group.
 };
 
-/** @brief Select a compatibility group present in every participating domain. */
+/**
+ * @brief Select a NIC compatibility group with an available endpoint in every participating domain.
+ *
+ * For domain d, exclude the first used_count PEs at used + d * used_stride.
+ * Pass nullptr and used_count == 0 when no PEs are excluded.
+ */
 __device__ inline __noinline__ ProxyNicGroupSelection SelectCommonProxyNicGroup(
-    const ProxyTeamView &view, uint64_t operation, const int *used = nullptr,
+    const ProxyTeamView &view, uint64_t route_sequence, const int *used = nullptr,
     int used_stride = 0, int used_count = 0) {
-  if (!constmem.world_proxy_nic_layout_available || view.ipc_domain_count <= 0) {
+  if (!constmem.world_proxy_pe_nic_map_available || view.ipc_domain_count <= 0) {
     return {};
   }
 
+  // Count eligible groups first, then select by ordinal without storing a group list.
   int groups = 0;
 
   for (int pass = 0; pass < 2; pass++) {
-    int selected = groups > 0 ? operation % groups : 0;
+    int selected = groups > 0 ? route_sequence % groups : 0;
 
     for (int nic = 0; nic < constmem.world_proxy_nic_name_count; nic++) {
+      // Visit each compatibility group once, using its lowest eligible NIC ID.
       if (!IsProxyNicGroupRepresentative(nic)) {
         continue;
       }
@@ -802,6 +823,8 @@ __device__ inline __noinline__ ProxyNicGroupSelection SelectCommonProxyNicGroup(
 
       for (int domain = 0; domain < view.ipc_domain_count; domain++) {
         const int first = view.domain_first(domain);
+        // Any NIC in the group can satisfy this domain. Exclude endpoints
+        // assigned to earlier lanes using this domain's row of used.
         common &= CountProxyDataEndpoints(
                       view.team, first, WorldProxyIpcDomainEnd(first), nic, -1, true,
                       used != nullptr ? used + domain * used_stride : nullptr, used_count) > 0;
@@ -814,7 +837,9 @@ __device__ inline __noinline__ ProxyNicGroupSelection SelectCommonProxyNicGroup(
       if (pass == 0) {
         groups++;
       } else if (selected-- == 0) {
-        return {nic, operation / groups};
+        // The remainder rotates groups. The quotient advances selection within a group.
+        const uint64_t group_round = route_sequence / groups;
+        return {nic, group_round};
       }
     }
 
@@ -826,7 +851,7 @@ __device__ inline __noinline__ ProxyNicGroupSelection SelectCommonProxyNicGroup(
   return {};
 }
 
-/** @brief Rotate NICs first, then available endpoints within the selected group. */
+/** @brief Select a proxy PE in [first, end) from the chosen NIC group, or return -1. */
 __device__ inline int SelectProxyEndpointInGroup(
     const GDATeam *team, int first, int end, const ProxyNicGroupSelection &group,
     const int *used = nullptr, int used_count = 0) {
@@ -836,6 +861,7 @@ __device__ inline int SelectProxyEndpointInGroup(
 
   int nics = 0;
 
+  // group.nic identifies the group. Count each member NIC with an available PE.
   for (int nic = 0; nic < constmem.world_proxy_nic_name_count; nic++) {
     nics += AreProxyNicsCompatible(group.nic, nic) &&
             CountProxyDataEndpoints(team, first, end, nic, -1, false, used, used_count) > 0;
@@ -845,6 +871,7 @@ __device__ inline int SelectProxyEndpointInGroup(
     return -1;
   }
 
+  // Use the remainder to pick a NIC among those that still have available PEs.
   int selected = group.round % nics;
 
   for (int nic = 0; nic < constmem.world_proxy_nic_name_count; nic++) {
@@ -852,9 +879,11 @@ __device__ inline int SelectProxyEndpointInGroup(
       continue;
     }
 
+    // Match this exact NIC so each eligible PE belongs to one NIC's count.
     const int count = CountProxyDataEndpoints(team, first, end, nic, -1, false, used, used_count);
 
     if (count > 0 && selected-- == 0) {
+      // Each full cycle through the NICs advances the PE choice on this NIC.
       return SelectProxyDataEndpoint(
           team, first, end, nic, -1, (group.round / nics) % count, false, used, used_count);
     }
@@ -863,7 +892,7 @@ __device__ inline int SelectProxyEndpointInGroup(
   return -1;
 }
 
-// Bound the per-plan workspace instead of allocating a domains-by-NICs matrix.
+// Use fixed-capacity storage for the per-plan cache.
 struct ProxyDomainEndpointCounts {
   uint16_t counts[ROCSHMEM_PROXY_DOMAIN_CACHE_CAPACITY];  // Domain-major remaining NIC counts.
   int16_t group_nic[ROCSHMEM_PROXY_DOMAIN_CACHE_CAPACITY];  // NIC -> canonical representative, -1 if excluded.
@@ -873,11 +902,12 @@ struct ProxyDomainEndpointCounts {
 
 /** @brief Reuse per-domain NIC counts and decrement one endpoint per selected domain. */
 __device__ inline __noinline__ int BuildCachedProxyDomainLanes(const ProxyTeamView &view,
-         uint64_t operation, int capacity, int stride, int *owners) {
+         uint64_t route_sequence, int capacity, int stride, int *proxy_pes) {
   ProxyDomainEndpointCounts cache;
   const int nics = constmem.world_proxy_nic_name_count;
   int groups = 0;
 
+  // Map each eligible NIC to the lowest NIC ID in its compatibility group.
   for (int nic = 0; nic < nics; nic++) {
     cache.group_nic[nic] = -1;
     cache.remaining[nic] = 0;
@@ -896,6 +926,7 @@ __device__ inline __noinline__ int BuildCachedProxyDomainLanes(const ProxyTeamVi
     }
   }
 
+  // Count eligible PEs once per domain and exact NIC, before assigning any lanes.
   for (int domain = 0; domain < view.ipc_domain_count; domain++) {
     const int first = view.domain_first(domain);
     cache.ends[domain] = view.domain_end(domain);
@@ -911,6 +942,8 @@ __device__ inline __noinline__ int BuildCachedProxyDomainLanes(const ProxyTeamVi
       continue;
     }
 
+    // A lane needs one PE from every domain, so the smallest domain count
+    // within this group limits the number of lanes it can supply.
     int common = constmem.num_pes;
 
     for (int domain = 0; domain < view.ipc_domain_count; domain++) {
@@ -932,7 +965,8 @@ __device__ inline __noinline__ int BuildCachedProxyDomainLanes(const ProxyTeamVi
   int lanes = 0;
 
   for (; lanes < capacity && groups > 0; lanes++) {
-    const uint64_t index = operation + lanes;
+    const uint64_t index = route_sequence + lanes;
+    // Rotate among groups that can still supply a PE in every domain.
     int selected = index % groups;
     int group = 0;
 
@@ -942,6 +976,7 @@ __device__ inline __noinline__ int BuildCachedProxyDomainLanes(const ProxyTeamVi
       }
     }
 
+    // Reuse the group round in each domain to rotate its NICs, then its PEs.
     const uint64_t round = index / groups;
 
     for (int domain = 0; domain < view.ipc_domain_count; domain++) {
@@ -960,14 +995,16 @@ __device__ inline __noinline__ int BuildCachedProxyDomainLanes(const ProxyTeamVi
           continue;
         }
 
-        owners[domain * stride + lanes] = SelectProxyDataEndpoint(
+        // The first lanes entries in this domain's row exclude earlier picks.
+        proxy_pes[domain * stride + lanes] = SelectProxyDataEndpoint(
             view.team, view.domain_first(domain), cache.ends[domain], nic, -1,
-            (round / available_nics) % count, false, owners + domain * stride, lanes);
+            (round / available_nics) % count, false, proxy_pes + domain * stride, lanes);
         count--;
         break;
       }
     }
 
+    // Every domain spent one PE from this group, so their minimum drops by one.
     if (--cache.remaining[group] == 0) {
       groups--;
     }
@@ -983,7 +1020,7 @@ __device__ inline __noinline__ int BuildCachedProxyDomainLanes(const ProxyTeamVi
  * Algorithms retain responsibility for payload partitioning and synchronization.
  */
 __device__ inline __noinline__ int BuildProxyDomainLanes(
-    const ProxyTeamView &view, uint64_t operation, int capacity, int stride, int *owners) {
+    const ProxyTeamView &view, uint64_t route_sequence, int capacity, int stride, int *proxy_pes) {
   if (view.ipc_domain_count <= 0 || capacity <= 0 || stride < capacity) {
     return 0;
   }
@@ -991,17 +1028,17 @@ __device__ inline __noinline__ int BuildProxyDomainLanes(
   // Cache counts and update them per lane when the workspace fits.
   const int nics = constmem.world_proxy_nic_name_count;
 
-  if (constmem.world_proxy_nic_layout_available && nics > 0 &&
+  if (constmem.world_proxy_pe_nic_map_available && nics > 0 &&
       nics <= ROCSHMEM_PROXY_DOMAIN_CACHE_CAPACITY / view.ipc_domain_count &&
       nics <= 32767 && constmem.num_pes <= 65535) {
-    return BuildCachedProxyDomainLanes(view, operation, capacity, stride, owners);
+    return BuildCachedProxyDomainLanes(view, route_sequence, capacity, stride, proxy_pes);
   }
 
   // General path: query each lane when the cache cannot be used.
   int lanes = 0;
 
   for (; lanes < capacity; lanes++) {
-    const auto group = SelectCommonProxyNicGroup(view, operation + lanes, owners, stride, lanes);
+    const auto group = SelectCommonProxyNicGroup(view, route_sequence + lanes, proxy_pes, stride, lanes);
 
     if (group.nic < 0) {
       break;
@@ -1009,223 +1046,14 @@ __device__ inline __noinline__ int BuildProxyDomainLanes(
 
     for (int domain = 0; domain < view.ipc_domain_count; domain++) {
       const int first = view.domain_first(domain);
-      owners[domain * stride + lanes] = SelectProxyEndpointInGroup(
-          view.team, first, WorldProxyIpcDomainEnd(first), group, owners + domain * stride, lanes);
+      proxy_pes[domain * stride + lanes] = SelectProxyEndpointInGroup(
+          view.team, first, WorldProxyIpcDomainEnd(first), group, proxy_pes + domain * stride, lanes);
     }
   }
 
   return lanes;
 }
 
-// One WG reuses this plan for eligibility, tiling and transport.
-struct WorldAlltoallPlan {
-  bool valid;
-  int max_local_pe_count;
-  int max_batches;
-  int source_proxies[ROCSHMEM_PROXY_MAX_PES];  // Target PE -> local source proxy.
-  int scratch_batches[ROCSHMEM_PROXY_MAX_PES];  // Target PE -> scratch batch.
-  int domain_batches[ROCSHMEM_PROXY_MAX_IPC_DOMAINS];  // Target domain -> global batch count.
-  uint64_t direct_sources[ROCSHMEM_PROXY_MAX_PES];  // Target PE -> local input-owner bitmap.
-  bool direct_sources_cached;
-};
-
-/** @brief Reuse direct-owner decisions across every tile; larger domains use the common classifier. */
-__device__ inline bool IsDirectAlltoallSource(const WorldAlltoallPlan &plan, int local_first,
-                                              int source, int target) {
-  if (plan.direct_sources_cached) {
-    return (plan.direct_sources[target] & (uint64_t{1} << (source - local_first))) != 0;
-  }
-
-  return !constmem.proxy_route_round_robin &&
-      ClassifyProxyTransfer(source, target, true) == ProxyTransferKind::Rdma;
-}
-
-/** @brief Select a source proxy while keeping the destination PE fixed. */
-__device__ __forceinline__ int SelectWorldAlltoallSourceProxy(
-    int source_ipc_domain_first_pe, int target_ipc_domain_first_pe, int target_pe,
-    uint64_t operation_index) {
-  const auto route = SelectProxyDataRoute(
-      {nullptr, source_ipc_domain_first_pe, WorldProxyIpcDomainEnd(source_ipc_domain_first_pe),
-       target_ipc_domain_first_pe, WorldProxyIpcDomainEnd(target_ipc_domain_first_pe),
-       true, -1, target_pe},
-      operation_index);
-
-  return route.source_pe;
-}
-
-/** @brief Select each directed target once and derive all scratch batches. */
-__device__ inline __noinline__ void BuildWorldAlltoallPlan(
-    int local_first, uint64_t operation, WorldAlltoallPlan &plan) {
-  plan.valid = false;
-  plan.direct_sources_cached = false;
-  plan.max_local_pe_count = 0;
-  plan.max_batches = 0;
-  const int domains = constmem.world_proxy_ipc_domain_count;
-
-  if (!constmem.world_proxy_nic_layout_available || domains <= 1 ||
-      domains > ROCSHMEM_PROXY_MAX_IPC_DOMAINS || constmem.num_pes > ROCSHMEM_PROXY_MAX_PES ||
-      WorldProxyIpcDomainEnd(local_first) <= local_first) {
-    return;
-  }
-
-  plan.direct_sources_cached =
-      WorldProxyIpcDomainEnd(local_first) - local_first <= static_cast<int>(sizeof(uint64_t) * 8);
-  for (int pe = 0; pe < constmem.num_pes; pe++) {
-    plan.source_proxies[pe] = -1;
-    plan.scratch_batches[pe] = -1;
-    plan.direct_sources[pe] = 0;
-  }
-
-  for (int domain = 0; domain < domains; domain++) {
-    const int first = constmem.world_proxy_ipc_domain_first_pes[domain];
-    const int end = WorldProxyIpcDomainEnd(first);
-    plan.max_local_pe_count = max(plan.max_local_pe_count, end - first);
-    plan.domain_batches[domain] = 0;
-  }
-
-  int proxy_load[ROCSHMEM_PROXY_MAX_PES];
-
-  for (int source = 0; source < domains; source++) {
-    const int source_first = constmem.world_proxy_ipc_domain_first_pes[source];
-    const int source_end = WorldProxyIpcDomainEnd(source_first);
-
-    for (int target = 0; target < domains; target++) {
-      if (source == target) {
-        continue;
-      }
-
-      for (int pe = source_first; pe < source_end; pe++) {
-        proxy_load[pe] = 0;
-      }
-
-      const int target_first = constmem.world_proxy_ipc_domain_first_pes[target];
-      const int target_end = WorldProxyIpcDomainEnd(target_first);
-
-      for (int pe = target_first; pe < target_end; pe++) {
-        const int proxy = SelectWorldAlltoallSourceProxy(source_first, target_first, pe, operation);
-
-        if (proxy < source_first || proxy >= source_end) {
-          return;
-        }
-
-        const int batch = proxy_load[proxy]++;
-        plan.domain_batches[target] = max(plan.domain_batches[target], batch + 1);
-        plan.max_batches = max(plan.max_batches, batch + 1);
-
-        if (source_first == local_first) {
-          plan.source_proxies[pe] = proxy;
-          plan.scratch_batches[pe] = batch;
-
-          if (source_end - source_first <= static_cast<int>(sizeof(uint64_t) * 8)) {
-            for (int owner = source_first; owner < source_end; owner++) {
-              if (!constmem.proxy_route_round_robin &&
-                  ClassifyProxyTransfer(owner, pe, true) == ProxyTransferKind::Rdma) {
-                plan.direct_sources[pe] |= uint64_t{1} << (owner - source_first);
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  plan.valid = plan.max_batches > 0;
-}
-
 }  // namespace rocshmem::proxy
-
-#if defined(USE_DAS)
-
-namespace rocshmem {
-
-// Shared proxy route plans.
-// Share one type-independent plan across fcollect and both reduction outputs.
-__device__ inline __noinline__ const int *GDAContext::internal_build_collective_proxy_plan_wg(GDATeam *team_obj,
-                                                                                              uint64_t operation) {
-  const auto *info = team_obj->tinfo_wrt_world;
-  const auto view = proxy::GetProxyTeamView(team_obj, info->pe_start, info->stride, team_obj->num_pes);
-  __shared__ int proxies[ROCSHMEM_PROXY_MAX_IPC_DOMAINS];
-
-  if (is_thread_zero_in_block()) {
-    if (constmem.world_proxy_nic_layout_available) {
-      if (proxy::BuildProxyDomainLanes(view, operation, 1, 1, proxies) == 0) {
-        LOGD_ERROR_ABORT("PXN collective has no common compatible-NIC group");
-      }
-    } else {
-      for (int domain = 0; domain < view.ipc_domain_count; domain++) {
-        proxies[domain] = proxy::GetValidatedDomainProxy(view.team, view.domain_first(domain));
-
-        if (proxies[domain] < 0) {
-          LOGD_ERROR_ABORT("PXN collective has no usable domain data proxy");
-        }
-      }
-    }
-  }
-
-  __syncthreads();
-
-  return proxies;
-}
-
-// Reuse one owner table for all reduction tiles. Every lane has one distinct
-// owner per IPC domain, so simultaneous transfers cannot overwrite scratch.
-__device__ inline __noinline__ const int *GDAContext::internal_build_reduction_proxy_plan_wg(GDATeam *team_obj,
-                                                                                             uint64_t operation,
-                                                                                             int requested_lanes,
-                                                                                             int &lanes) {
-  const auto *info = team_obj->tinfo_wrt_world;
-  const auto view = proxy::GetProxyTeamView(team_obj, info->pe_start, info->stride, team_obj->num_pes);
-  __shared__ int owners[ROCSHMEM_PROXY_PLAN_CAPACITY];
-  __shared__ int lane_count;
-
-  if (is_thread_zero_in_block()) {
-    if (view.ipc_domain_count <= 0 || requested_lanes <= 0 ||
-        requested_lanes > ROCSHMEM_PROXY_PLAN_CAPACITY / view.ipc_domain_count) {
-      LOGD_ERROR_ABORT("PXN reduction proxy plan exceeds owner capacity");
-    }
-
-    if (constmem.world_proxy_nic_layout_available) {
-      lane_count = proxy::BuildProxyDomainLanes(view, operation, requested_lanes, requested_lanes, owners);
-
-      if (lane_count == 0) {
-        LOGD_ERROR_ABORT("PXN reduction has no common compatible-NIC group");
-      }
-    } else {
-      for (int domain = 0; domain < view.ipc_domain_count; domain++) {
-        owners[domain * requested_lanes] = proxy::GetValidatedDomainProxy(view.team, view.domain_first(domain));
-
-        if (owners[domain * requested_lanes] < 0) {
-          LOGD_ERROR_ABORT("PXN reduction has no usable domain data proxy");
-        }
-      }
-
-      lane_count = 1;
-    }
-  }
-
-  __syncthreads();
-  lanes = lane_count;
-
-  return owners;
-}
-
-// Build one type-independent plan in LDS for the complete WG operation.
-__device__ inline __noinline__ const proxy::WorldAlltoallPlan *
-GDAContext::internal_build_alltoall_proxy_plan_wg(GDATeam *team_obj, int source_ipc_domain_first_pe) {
-  __shared__ proxy::WorldAlltoallPlan plan;
-
-  if (is_thread_zero_in_block()) {
-    proxy::BuildWorldAlltoallPlan(
-        source_ipc_domain_first_pe, team_obj->proxy_data_route_sequence + team_obj->pool_index_, plan);
-  }
-
-  __syncthreads();
-
-  return &plan;
-}
-
-}  // namespace rocshmem
-
-#endif  // USE_DAS
 
 #endif  // LIBRARY_SRC_GDA_PROXY_ROUTE_DEVICE_HPP_

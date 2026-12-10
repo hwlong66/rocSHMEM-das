@@ -65,6 +65,7 @@
 #include <cstdint>
 #include <functional>
 #include <random>
+#include <type_traits>
 #include <cassert>
 #include <unistd.h>
 #include <sys/time.h>
@@ -1285,7 +1286,14 @@ template <typename T>
 __host__ T rocshmem_atomic_fetch(rocshmem_ctx_t ctx, T *source, int pe) {
   LOG_API("host::atomic_fetch (ctx=%p, source=%p, pe=%d)", ctx.ctx_opaque, source, pe);
 
-  return get_internal_ctx(ctx)->amo_fetch_add<T>(source, 0, pe);
+  if constexpr (std::is_floating_point_v<T>) {
+    // Integer FetchAdd(0) preserves signed zero and NaN payloads on every backend.
+    using Bits = AtomicBits<T>;
+    const auto bits = get_internal_ctx(ctx)->amo_fetch_add<Bits>(source, 0, pe);
+    return __builtin_bit_cast(T, bits);
+  } else {
+    return get_internal_ctx(ctx)->amo_fetch_add<T>(source, 0, pe);
+  }
 }
 
 template <typename T>

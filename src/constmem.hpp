@@ -61,7 +61,7 @@ struct constmem_t {
   // [IPC domain index] -> first world PE; this is not a physical node ID.
   int world_proxy_sync_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS];  // Selected sync proxies, in domain order.
   int world_proxy_ipc_domain_first_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS];
-  bool world_proxy_nic_layout_available;  // WORLD PE-to-NIC-name mapping is available.
+  bool world_proxy_pe_nic_map_available;  // WORLD PE-to-NIC-name mapping is available.
   int world_proxy_nic_name_count;  // Number of distinct NIC names in that mapping.
   /*
    * [world PE] -> NIC-name ID, shared across nodes and assigned by sorted name.

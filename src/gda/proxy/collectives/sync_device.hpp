@@ -40,12 +40,12 @@ __device__ void GDAContext::internal_world_proxy_sync_thread(int pe, [[maybe_unu
                                                              ActiveWFInfo &wf_info, int64_t epoch, int proxy_qp_row) {
   const int local_pe_count = constmem.ipc_shm_size;
 
-  // BuildWorldNicLayout enables the NIC layout only when every PE owns one
+  // BuildWorldPeNicMap builds the PE-to-NIC map only when every PE owns one
   // selected NIC, so every QP row on that PE reaches the same fabric. In
   // that validated case concurrent workgroups may use separate QP rows;
   // merged-NIC layouts stay on row zero until an explicit NIC-to-row map is
   // available.
-  const int qp_row = !constmem.world_proxy_nic_layout_available ? 0
+  const int qp_row = !constmem.world_proxy_pe_nic_map_available ? 0
                      : proxy_qp_row >= 0                        ? proxy_qp_row % num_qps_per_pe
                                                                 : static_cast<int>(blockIdx.x) % num_qps_per_pe;
   const int qp_row_offset = qp_row * constmem.num_pes;
@@ -138,8 +138,8 @@ __device__ void GDAContext::internal_team_proxy_sync_thread(GDATeam *team_obj, i
                                                             int64_t epoch) {
   int local_ipc_domain = -1;
 
-  for (int ipc_domain = 0; ipc_domain < team_obj->in_team_proxy_ipc_domain_count; ipc_domain++) {
-    if (team_obj->in_team_proxy_ipc_domain_first_pes[ipc_domain] == constmem.ipc_first_pe) {
+  for (int ipc_domain = 0; ipc_domain < team_obj->in_team_ipc_domain_count; ipc_domain++) {
+    if (team_obj->in_team_ipc_domain_first_pes[ipc_domain] == constmem.ipc_first_pe) {
       local_ipc_domain = ipc_domain;
       break;
     }
@@ -148,8 +148,8 @@ __device__ void GDAContext::internal_team_proxy_sync_thread(GDATeam *team_obj, i
   assert(local_ipc_domain >= 0);
 
   const int my_pe = constmem.my_pe;
-  const int local_proxy = team_obj->in_team_proxy_pes[local_ipc_domain];
-  const int root_proxy = team_obj->in_team_proxy_pes[0];
+  const int local_proxy = team_obj->in_team_sync_proxy_pes[local_ipc_domain];
+  const int root_proxy = team_obj->in_team_sync_proxy_pes[0];
   const int ipc_domain_first_pe = constmem.ipc_first_pe;
   const int ipc_domain_end_pe = ipc_domain_first_pe + constmem.ipc_shm_size;
   const int qp_row = team_obj->pool_index_ % num_qps_per_pe;
@@ -181,8 +181,8 @@ __device__ void GDAContext::internal_team_proxy_sync_thread(GDATeam *team_obj, i
       wait_until(&pSync[0], ROCSHMEM_CMP_EQ, epoch);
       pSync[0] = ROCSHMEM_SYNC_VALUE;
     } else {
-      for (int ipc_domain = 1; ipc_domain < team_obj->in_team_proxy_ipc_domain_count; ipc_domain++) {
-        const int proxy_pe = team_obj->in_team_proxy_pes[ipc_domain];
+      for (int ipc_domain = 1; ipc_domain < team_obj->in_team_ipc_domain_count; ipc_domain++) {
+        const int proxy_pe = team_obj->in_team_sync_proxy_pes[ipc_domain];
         wait_until(&pSync[proxy_pe], ROCSHMEM_CMP_EQ, epoch);
         pSync[proxy_pe] = ROCSHMEM_SYNC_VALUE;
       }
@@ -190,8 +190,8 @@ __device__ void GDAContext::internal_team_proxy_sync_thread(GDATeam *team_obj, i
       pSync[0] = epoch;
       __threadfence_system();
 
-      for (int ipc_domain = 1; ipc_domain < team_obj->in_team_proxy_ipc_domain_count; ipc_domain++) {
-        const int proxy_pe = team_obj->in_team_proxy_pes[ipc_domain];
+      for (int ipc_domain = 1; ipc_domain < team_obj->in_team_ipc_domain_count; ipc_domain++) {
+        const int proxy_pe = team_obj->in_team_sync_proxy_pes[ipc_domain];
         internal_putmem(&pSync[0], &pSync[0], sizeof(epoch), proxy_pe, qp_offset + proxy_pe, wf_info);
       }
     }

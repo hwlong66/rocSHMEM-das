@@ -55,11 +55,12 @@ class GDATeam : public Team {
   uint64_t proxy_reduce_sync_epoch = 1;
   uint64_t in_team_proxy_sync_epoch = 1;
 
-  // Partial-team PXN layout. Entries are ordered by IPC domain first PE.
+  // Count populated PXN layout entries, ordered by the first WORLD PE of each IPC domain.
   // A zero count is valid only for teams contained in one IPC domain when PXN is enabled.
-  int in_team_proxy_ipc_domain_count = 0;
-  int in_team_proxy_ipc_domain_first_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS]{};
-  int in_team_proxy_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS]{};
+  int in_team_ipc_domain_count = 0;
+  int in_team_ipc_domain_first_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS]{};
+  // Fixed sync proxies also serve as fallback data routes when the PE-to-NIC map is unavailable.
+  int in_team_sync_proxy_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS]{};
 
   // One deterministic sequence for completed data-routing tasks. Synchronization
   // epochs have algorithm-dependent strides and must not drive round-robin turns.

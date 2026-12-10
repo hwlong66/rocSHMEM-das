@@ -172,11 +172,16 @@ void GDABackend::init() {
    */
   setup_symm_registration();
 
+  // Contexts capture the inbox and route-table pointers at creation.
+  allocate_onesided_proxy();
   setup_ctxs();
   rte_barrier();
 }
 
 GDABackend::~GDABackend() {
+  // The worker uses the default context until its dispatch has stopped.
+  default_host_ctx.reset();
+  cleanup_onesided_proxy();
   cleanup_ctxs();
 
   /*
@@ -390,6 +395,7 @@ void LogProxyDataCandidates(const char *scope, int pe_start, int stride, int pe_
 }  // namespace
 
 void GDABackend::setup_proxy_candidates() {
+  // Advertise NICs only after the local IPC domain is known.
   const bool has_ipc_domain = ipcImpl.shm_size > 0 && ipcImpl.ipc_first_pe >= 0;
   if (!has_ipc_domain && !envvar::disable_pxn) {
     LOG_ERROR_EXIT("PXN requires valid local IPC membership");
@@ -403,6 +409,7 @@ void GDABackend::setup_proxy_candidates() {
                           selected_nics, my_pe, has_ipc_domain ? ipcImpl.ipc_first_pe : my_pe);
 
   auto all_gather = [this](void *buffer, size_t bytes_per_pe) {
+    // Use the job's existing bootstrap path for the same fixed-width exchange.
     if (backend_comm != MPI_COMM_NULL) {
       NET_CHECK(mpilib_ftable_.Allgather(
           MPI_IN_PLACE, static_cast<int>(bytes_per_pe), MPI_CHAR,
@@ -423,6 +430,7 @@ void GDABackend::setup_proxy_candidates() {
   auto& routing_state = proxy_routing_state_;
   routing_state.candidates = candidates;
 
+  // Device routing uses the ordered WORLD PE at the start of each IPC domain.
   std::vector<int> ipc_domain_first_pes;
   for (const auto& candidate : candidates) {
     ipc_domain_first_pes.push_back(candidate.ipc_domain_first_pe);
@@ -436,18 +444,19 @@ void GDABackend::setup_proxy_candidates() {
   }
 
   // Prepare the shared PE/NIC and IPC-domain mapping for device data selection.
-  auto data_layout = proxy::BuildWorldNicLayout(candidates, num_pes, ROCSHMEM_PROXY_MAX_PES);
+  auto world_pe_nic_map = proxy::BuildWorldPeNicMap(candidates, num_pes, ROCSHMEM_PROXY_MAX_PES);
 
-  if (planes.configured && !data_layout) {
+  if (planes.configured && !world_pe_nic_map) {
     LOG_ERROR_EXIT("NET_PLANE requires one selected NIC per PE with an explicit PE-to-NIC mapping");
   }
-  if (data_layout) {
-    for (const auto &nic : data_layout.nic_names) {
+  if (world_pe_nic_map) {
+    // Keep plane IDs in the same order as the global NIC-name IDs.
+    for (const auto &nic : world_pe_nic_map.nic_names) {
       const auto it = planes.plane_by_nic.find(nic);
       routing_state.nic_plane_ids.push_back(it == planes.plane_by_nic.end() ? -1 : it->second);
     }
-    routing_state.world_nic_name_count = static_cast<int>(data_layout.nic_names.size());
-    routing_state.world_pe_nic_name_ids = std::move(data_layout.pe_nic_name_ids);
+    routing_state.world_nic_name_count = static_cast<int>(world_pe_nic_map.nic_names.size());
+    routing_state.world_pe_nic_name_ids = std::move(world_pe_nic_map.pe_nic_name_ids);
     routing_state.world_ipc_domain_first_pes = std::move(ipc_domain_first_pes);
   }
 }
@@ -455,44 +464,40 @@ void GDABackend::setup_proxy_candidates() {
 void GDABackend::setup_pxn_sync_routes() {
   auto& routing_state = proxy_routing_state_;
   const auto& candidates = routing_state.candidates;
-  const auto sync_layout = proxy::BuildFixedDomainProxyLayout(candidates, 0, 1, num_pes,
+  // Pick compatible representatives before validating WORLD rank coverage.
+  const auto domain_proxy_layout = proxy::BuildFixedDomainProxyLayout(candidates, 0, 1, num_pes,
       routing_state.network_planes);
   std::set<int> participating_domains;
   for (const auto &candidate : candidates) {
     participating_domains.insert(candidate.ipc_domain_first_pe);
   }
-  if (participating_domains.size() > 1 && !sync_layout) {
+  if (participating_domains.size() > 1 && !domain_proxy_layout) {
     LOG_ERROR_EXIT("PXN WORLD has no compatible synchronization proxies in the configured NIC policy");
   }
 
-  auto world_layout = proxy::BuildWorldProxySyncLayout(candidates, sync_layout,
+  auto world_sync_layout = proxy::BuildWorldProxySyncLayout(candidates, domain_proxy_layout,
                       num_pes, ROCSHMEM_BARRIER_SYNC_SIZE, routing_state.network_planes);
-  if (participating_domains.size() > 1 && !world_layout) {
+  if (participating_domains.size() > 1 && !world_sync_layout) {
     LOG_ERROR_EXIT("PXN WORLD proxy synchronization layout is unavailable");
   }
 
-  if (my_pe == 0 && world_layout) {
-    LogProxySyncLayout("WORLD", 0, 1, num_pes, sync_layout);
+  if (my_pe == 0 && world_sync_layout) {
+    LogProxySyncLayout("WORLD", 0, 1, num_pes, domain_proxy_layout);
   }
 
-  routing_state.world_sync_available = static_cast<bool>(world_layout);
-  routing_state.world_sync_proxy_pes = std::move(world_layout.proxy_pes);
-  routing_state.world_ipc_domain_first_pes = std::move(world_layout.ipc_domain_first_pes);
+  routing_state.world_sync_available = static_cast<bool>(world_sync_layout);
+  routing_state.world_sync_proxy_pes = std::move(world_sync_layout.proxy_pes);
+  routing_state.world_ipc_domain_first_pes = std::move(world_sync_layout.ipc_domain_first_pes);
+  // The aligned data path also needs compatible NICs in matching domain slots.
   routing_state.world_aligned_data_available = routing_state.world_sync_available &&
                                                proxy::CanUseAlignedWorldProxyData(candidates, num_pes,
                                                ipcImpl.shm_size, routing_state.network_planes);
 
-  if (routing_state.world_sync_available) {
-    auto data_layout = proxy::BuildWorldNicLayout(candidates, num_pes, ROCSHMEM_PROXY_MAX_PES);
-    if (data_layout) {
-      routing_state.world_nic_name_count = static_cast<int>(data_layout.nic_names.size());
-      routing_state.world_pe_nic_name_ids = std::move(data_layout.pe_nic_name_ids);
-
-      if (my_pe == 0) {
-        LogProxyDataCandidates("WORLD", 0, 1, num_pes, candidates, routing_state.network_planes,
-            "NIC-first round-robin");
-      }
-    } else if (my_pe == 0) {
+  if (routing_state.world_sync_available && my_pe == 0) {
+    if (routing_state.has_world_pe_nic_map()) {
+      LogProxyDataCandidates("WORLD", 0, 1, num_pes, candidates, routing_state.network_planes,
+          "NIC-first round-robin");
+    } else {
       LOG_INFO("PXN WORLD data routing: team(start=0,stride=1,size=%d); "
                "policy=validated fixed route; PE-to-NIC mapping unavailable "
                "(subject to algorithm eligibility)", num_pes);
@@ -602,7 +607,9 @@ __device__ bool GDABackend::create_ctx([[maybe_unused]] int64_t options, rocshme
 }
 
 __device__ void GDABackend::destroy_ctx(rocshmem_ctx_t *ctx) {
-  ctx_free_list.get()->push_back(static_cast<GDAContext *>(ctx->ctx_opaque));
+  auto *context = static_cast<GDAContext *>(ctx->ctx_opaque);
+  if (onesided_proxy_slots_) context->quiet();
+  ctx_free_list.get()->push_back(context);
 }
 
 void GDABackend::setup_team_world() {
@@ -745,27 +752,27 @@ void GDABackend::setup_team_proxy_routes(GDATeam *team_obj) {
       team_info_wrt_world.size > 0 && team_info_wrt_world.stride > 0 &&
       highest_team_pe < ROCSHMEM_BARRIER_SYNC_SIZE && highest_team_pe < ROCSHMEM_PROXY_MAX_PES) {
     // Select one fixed member per domain; dynamic data routing uses the full candidate set.
-    const auto sync_layout = proxy::BuildFixedDomainProxyLayout(proxy_routing_state_.candidates,
+    const auto domain_proxy_layout = proxy::BuildFixedDomainProxyLayout(proxy_routing_state_.candidates,
                   team_info_wrt_world.pe_start, team_info_wrt_world.stride,
                   team_info_wrt_world.size, proxy_routing_state_.network_planes);
 
-    if (sync_layout && sync_layout.proxy_pe_by_ipc_domain_first_pe.size() <= ROCSHMEM_PROXY_MAX_IPC_DOMAINS) {
-      for (const auto &[domain_first, proxy_pe] : sync_layout.proxy_pe_by_ipc_domain_first_pe) {
-        const int index = team_obj->in_team_proxy_ipc_domain_count++;
-        team_obj->in_team_proxy_ipc_domain_first_pes[index] = domain_first;
-        team_obj->in_team_proxy_pes[index] = proxy_pe;
+    if (domain_proxy_layout && domain_proxy_layout.proxy_pe_by_ipc_domain_first_pe.size() <= ROCSHMEM_PROXY_MAX_IPC_DOMAINS) {
+      for (const auto &[domain_first, proxy_pe] : domain_proxy_layout.proxy_pe_by_ipc_domain_first_pe) {
+        const int index = team_obj->in_team_ipc_domain_count++;
+        team_obj->in_team_ipc_domain_first_pes[index] = domain_first;
+        team_obj->in_team_sync_proxy_pes[index] = proxy_pe;
       }
 
       if (team_obj->my_pe == 0) {
         // Fixed sync proxies also serve as the validated data-route fallback.
         // Eligible data tasks select NICs and proxy PEs separately on device.
         LogProxySyncLayout("TEAM", team_info_wrt_world.pe_start,
-            team_info_wrt_world.stride, team_info_wrt_world.size, sync_layout);
+            team_info_wrt_world.stride, team_info_wrt_world.size, domain_proxy_layout);
 
         LogProxyDataCandidates("TEAM", team_info_wrt_world.pe_start,
             team_info_wrt_world.stride, team_info_wrt_world.size,
             proxy_routing_state_.candidates, proxy_routing_state_.network_planes,
-            proxy_routing_state_.has_world_nic_layout()
+            proxy_routing_state_.has_world_pe_nic_map()
                 ? "NIC-first round-robin"
                 : "validated fixed route (PE-to-NIC mapping unavailable)");
       }
@@ -777,7 +784,7 @@ void GDABackend::setup_team_proxy_routes(GDATeam *team_obj) {
                              team_info_wrt_world.stride == 1 &&
                              team_info_wrt_world.size == this->num_pes;
   if (!envvar::disable_pxn && !is_world_team &&
-      team_obj->in_team_proxy_ipc_domain_count <= 1) {
+      team_obj->in_team_ipc_domain_count <= 1) {
     std::set<int> participating_ipc_domains;
     for (const auto& candidate : proxy_routing_state_.candidates) {
       if (proxy::TeamContainsPe(team_info_wrt_world.pe_start,
