@@ -97,6 +97,7 @@ public:
   unsigned thread_access = 64;
   unsigned coal_coef = 64;
   unsigned op_type = 0;
+  int pair_offset = -1;
   unsigned shmem_context = rocshmem::ROCSHMEM_CTX_WG_PRIVATE;
   AddrMode addr_mode = AddrMode::PerBlock;
   enum UserBufType local_buf_type = USER_BUF_TYPE_HEAP;

@@ -281,6 +281,9 @@ class Tester {
   bool *verification_error;
 
  protected:
+  virtual double elapsedMicroseconds();
+  virtual void postPrint(uint64_t) {}
+
   bool _print_results = true;
 
  private:
@@ -294,7 +297,7 @@ class Tester {
 
   double timerAvgInMicroseconds();
 
-  bool peLaunchesKernel();
+  virtual bool peLaunchesKernel();
 
   hipEvent_t start_event;
   hipEvent_t stop_event;

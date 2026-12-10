@@ -24,11 +24,15 @@
 
 
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
+
 #include "context_gda_host.hpp"
 #include "backend_type.hpp"
 #include "context_incl.hpp"
 #include "backend_gda.hpp"
 #include "host/host.hpp"
+#include "rocshmem/rocshmem.hpp"
+
+#include "gda/proxy/onesided/host_submit.hpp"
 
 namespace rocshmem {
 
@@ -37,6 +41,7 @@ __host__ GDAHostContext::GDAHostContext(Backend *backend,
     : Context(backend) {
   GDABackend *b{static_cast<GDABackend *>(backend)};
 
+  host_proxy_backend_ = b;
   host_interface = b->host_interface;
 
   context_window_info = host_interface->acquire_window_context();
@@ -63,6 +68,12 @@ __host__ GDAHostContext::GDAHostContext(Backend *backend,
 }
 
 __host__ GDAHostContext::~GDAHostContext() {
+  if (host_proxy_stream_) {
+    quiet_host_proxy();
+    CHECK_HIP(hipFree(host_proxy_staging_buffer_));
+    CHECK_HIP(hipStreamDestroy(host_proxy_stream_));
+  }
+
   delete[] ipcImpl_.pes_with_ipc_avail;
   delete[] ipcImpl_.ipc_bases;
 
@@ -71,29 +82,39 @@ __host__ GDAHostContext::~GDAHostContext() {
 
 __host__ void GDAHostContext::putmem_nbi(void *dest, const void *source,
                                          size_t nelems, int pe) {
+  if (submit_host_proxy_rma(dest, source, nelems, pe, true, false)) return;
+
   host_interface->putmem_nbi(dest, source, nelems, pe, context_window_info);
 }
 
 __host__ void GDAHostContext::getmem_nbi(void *dest, const void *source,
                                          size_t nelems, int pe) {
+  if (submit_host_proxy_rma(dest, source, nelems, pe, false, false)) return;
+
   host_interface->getmem_nbi(dest, source, nelems, pe, context_window_info);
 }
 
 __host__ void GDAHostContext::putmem(void *dest, const void *source,
                                      size_t nelems, int pe) {
+  if (submit_host_proxy_rma(dest, source, nelems, pe, true, true)) return;
+
   host_interface->putmem(dest, source, nelems, pe, context_window_info);
 }
 
 __host__ void GDAHostContext::getmem(void *dest, const void *source,
                                      size_t nelems, int pe) {
+  if (submit_host_proxy_rma(dest, source, nelems, pe, false, true)) return;
+
   host_interface->getmem(dest, source, nelems, pe, context_window_info);
 }
 
 __host__ void GDAHostContext::fence() {
+  quiet_host_proxy();
   host_interface->fence(context_window_info);
 }
 
 __host__ void GDAHostContext::quiet() {
+  quiet_host_proxy();
   host_interface->quiet(context_window_info);
 }
 
@@ -117,10 +138,12 @@ __host__ void GDAHostContext::sync(rocshmem_team_t team) {
 }
 
 __host__ void GDAHostContext::barrier_all() {
+  quiet_host_proxy();
   host_interface->barrier_all(context_window_info);
 }
 
 __host__ void GDAHostContext::barrier(rocshmem_team_t team) {
+  quiet_host_proxy();
   host_interface->barrier(team, context_window_info);
 }
 

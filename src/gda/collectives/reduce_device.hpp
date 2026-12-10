@@ -193,12 +193,12 @@ __device__ __noinline__ void GDAContext::internal_reduce_wg_ipc_domain_pxn(GDATe
       proxy::ProxyReductionRange::Make(nelems, team_obj->num_pes, ReduceScatter, elem_offset, elem_count);
   const size_t wanted_begin = ReduceScatter ? static_cast<size_t>(team_obj->my_pe) * nelems : 0;
   const size_t wanted_end = wanted_begin + nelems;
-  const uint64_t operation = team_obj->proxy_data_route_sequence + team_obj->pool_index_;
+  const uint64_t route_sequence = team_obj->proxy_data_route_sequence + team_obj->pool_index_;
   const size_t total_bytes = range.total_elements * sizeof(T);
   const int requested = min(min(8, ROCSHMEM_PROXY_PLAN_CAPACITY / view.ipc_domain_count),
                             static_cast<int>(max(size_t{1}, (total_bytes + 65535) / 65536)));
   int lanes = 0;
-  const int *owners = internal_build_reduction_proxy_plan_wg(team_obj, operation, requested, lanes);
+  const int *owners = internal_build_reduction_proxy_plan_wg(team_obj, route_sequence, requested, lanes);
   int local_domain = -1;
   int local_lane = -1;
 

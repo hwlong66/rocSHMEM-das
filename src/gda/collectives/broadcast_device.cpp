@@ -939,7 +939,7 @@ __device__ __noinline__ bool GDAContext::internal_broadcastmem_wave_pxn(GDATeam 
     return false;
   }
 
-  const int qp_row = world && !constmem.world_proxy_nic_layout_available ? 0 : team_obj->pool_index_ % num_qps_per_pe;
+  const int qp_row = world && !constmem.world_proxy_pe_nic_map_available ? 0 : team_obj->pool_index_ % num_qps_per_pe;
   constexpr size_t tile_bytes = 64 * 1024;
 
   if (bytes == 0) {
@@ -1169,13 +1169,13 @@ __device__ __noinline__ bool GDAContext::internal_broadcastmem_wg_pxn(GDATeam *t
 
       int lanes = 0;
 
-      if (constmem.world_proxy_nic_layout_available) {
+      if (constmem.world_proxy_pe_nic_map_available) {
         const int useful = max(1, static_cast<int>((bytes + min_lane_bytes - 1) / min_lane_bytes));
         const int source_end = proxy::WorldProxyIpcDomainEnd(root_first);
         const int target_end = proxy::WorldProxyIpcDomainEnd(first);
         const int capacity = min(useful, min(source_end - root_first, target_end - first));
         lanes = proxy::BuildProxyDataRouteLanes(
-            {team_obj, root_first, source_end, first, target_end, constmem.pxn_enabled, -1, -1, pe_root,
+            {team_obj, root_first, source_end, first, target_end, -1, -1, pe_root,
              team_obj != nullptr ? team_obj->get_pe_in_world(proxy::GetProxyDomainMembers(view, domain).first_rank)
                                  : first},
             operation + domain, capacity, source_proxies + first, target_proxies + first);

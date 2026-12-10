@@ -40,9 +40,9 @@ namespace rocshmem {
 struct TeamInfo { int pe_start; int stride; int size; };
 struct GDATeam {
   TeamInfo *tinfo_wrt_world;
-  int in_team_proxy_ipc_domain_count = 0;
-  int in_team_proxy_ipc_domain_first_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS]{};
-  int in_team_proxy_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS]{};
+  int in_team_ipc_domain_count = 0;
+  int in_team_ipc_domain_first_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS]{};
+  int in_team_sync_proxy_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS]{};
   int num_pes = 16;
   int pool_index_ = 0;
   uint64_t proxy_data_route_sequence = 0;
@@ -59,7 +59,7 @@ struct {
   int proxy_nic_plane_ids[ROCSHMEM_PROXY_MAX_NIC_NAMES]{};
   bool world_proxy_sync_available = true;
   bool world_proxy_aligned_data_available = true;
-  bool world_proxy_nic_layout_available = true;
+  bool world_proxy_pe_nic_map_available = true;
   int world_proxy_ipc_domain_count = 2;
   int world_proxy_sync_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS] = {0, 8};
   int world_proxy_ipc_domain_first_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS] = {0, 8};
@@ -75,6 +75,7 @@ class GDAContext {
 };
 }
 #include "gda/proxy/route_device.hpp"
+#include "gda/proxy/collectives/plan_device.hpp"
 
 namespace rocshmem::proxy {
 struct ReferenceAssignment {
@@ -119,7 +120,7 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
           if (pe % stride == 0 && constmem.world_proxy_pe_nic_name_ids[pe] ==
                                     constmem.world_proxy_pe_nic_name_ids[fixed]) expected[count++] = pe;
         }
-        const auto route = SelectProxyDataRoute({&team, 0, 8, 8, 16, true, fixed, -1}, task);
+        const auto route = SelectProxyDataRoute({&team, 0, 8, 8, 16, fixed, -1}, task);
         if (fixed % stride != 0 || count == 0) {
           ASSERT_TRUE(route.source_pe == -1 && route.target_pe == -1);
         } else {
@@ -128,7 +129,7 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
       }
     }
   }
-  ProxyDataRouteCandidates world{nullptr, 0, 8, 8, 16, true};
+  ProxyDataRouteCandidates world{nullptr, 0, 8, 8, 16};
   int nic_turns[4]{};
   int pe_turns[8]{};
   for (uint64_t task = 0; task < 32; task++) {
@@ -158,9 +159,6 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
 
   world.fixed_source = 0;
   ASSERT_TRUE(SelectProxyDataRoute(world, 0).source_pe == -1);
-  world.require_matching_nic = false;
-  ASSERT_TRUE(SelectProxyDataRoute(world, 0).source_pe == 0);
-  ASSERT_TRUE(SelectProxyDataRoute(world, 0).target_pe == 10);
 
   // Unequal candidate counts must not give the larger NIC group more turns.
   constmem.world_proxy_nic_name_count = 2;
@@ -169,7 +167,6 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
   }
   world.fixed_source = -1;
   world.fixed_target = -1;
-  world.require_matching_nic = true;
   int groups[2]{};
   for (uint64_t task = 0; task < 64; task++) {
     const auto route = SelectProxyDataRoute(world, task);
@@ -177,35 +174,24 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
   }
   ASSERT_TRUE(groups[0] == 32 && groups[1] == 32);
 
-  world.require_matching_nic = false;
-  int source_groups[2]{};
-  int target_groups[2]{};
-  for (uint64_t task = 0; task < 64; task++) {
-    const auto route = SelectProxyDataRoute(world, task);
-    source_groups[constmem.world_proxy_pe_nic_name_ids[route.source_pe]]++;
-    target_groups[constmem.world_proxy_pe_nic_name_ids[route.target_pe]]++;
-  }
-  ASSERT_TRUE(source_groups[0] == 32 && source_groups[1] == 32);
-  ASSERT_TRUE(target_groups[0] == 32 && target_groups[1] == 32);
-
   constmem.world_proxy_nic_name_count = 4;
   for (int pe = 0; pe < 16; pe++) {
     constmem.world_proxy_pe_nic_name_ids[pe] = (pe % 8) / 2;
   }
-  constmem.world_proxy_nic_layout_available = false;
-  team.in_team_proxy_ipc_domain_count = 2;
-  team.in_team_proxy_ipc_domain_first_pes[0] = 0;
-  team.in_team_proxy_ipc_domain_first_pes[1] = 8;
-  team.in_team_proxy_pes[0] = 1;
-  team.in_team_proxy_pes[1] = 9;
+  constmem.world_proxy_pe_nic_map_available = false;
+  team.in_team_ipc_domain_count = 2;
+  team.in_team_ipc_domain_first_pes[0] = 0;
+  team.in_team_ipc_domain_first_pes[1] = 8;
+  team.in_team_sync_proxy_pes[0] = 1;
+  team.in_team_sync_proxy_pes[1] = 9;
   constmem.world_proxy_sync_pes[0] = 2;
   constmem.world_proxy_sync_pes[1] = 10;
   ASSERT_TRUE(GetValidatedDomainProxy(nullptr, 0) == 2);
   ASSERT_TRUE(GetValidatedDomainProxy(nullptr, 8) == 10);
   constmem.world_proxy_sync_pes[0] = 0;
   constmem.world_proxy_sync_pes[1] = 8;
-  ASSERT_TRUE(GetValidatedDomainProxy(&team, 0) == team.in_team_proxy_pes[0]);
-  ASSERT_TRUE(GetValidatedDomainProxy(&team, 8) == team.in_team_proxy_pes[1]);
+  ASSERT_TRUE(GetValidatedDomainProxy(&team, 0) == team.in_team_sync_proxy_pes[0]);
+  ASSERT_TRUE(GetValidatedDomainProxy(&team, 8) == team.in_team_sync_proxy_pes[1]);
   ASSERT_TRUE(GetValidatedDomainProxy(&team, 7) == -1);
   const auto fallback = SelectTeamProxyDataRoute(&team, 0, 8, 100);
   ASSERT_TRUE(fallback.source_pe == 1 && fallback.target_pe == 9);
@@ -221,7 +207,7 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
   constmem.world_proxy_sync_available = false;
   ASSERT_TRUE(SelectTeamProxyDataRoute(&world_team, 0, 8, 100).source_pe == -1);
 
-  constmem.world_proxy_nic_layout_available = true;
+  constmem.world_proxy_pe_nic_map_available = true;
   constmem.world_proxy_nic_name_count = 4;
   constmem.proxy_network_planes_enabled = true;
   constmem.proxy_nic_plane_ids[0] = 0;
@@ -231,30 +217,28 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
   for (int pe = 0; pe < 16; pe++) constmem.world_proxy_pe_nic_name_ids[pe] = pe % 4;
   for (int stride : {1,2,3}) {
     TeamInfo info{0,stride,15/stride+1}; GDATeam partial{&info};
-    for (bool match : {false,true}) {
-      for (int fs : {-1,0,1,3,7}) for (int ft : {-1,8,9,11,15}) {
-        std::vector<std::pair<std::vector<int>,std::vector<int>>> groups;
-        for (int sn=0;sn<4;sn++) for(int tn=0;tn<4;tn++) {
-          if(match && (constmem.proxy_nic_plane_ids[sn]<0 || constmem.proxy_nic_plane_ids[sn]!=constmem.proxy_nic_plane_ids[tn])) continue;
-          std::vector<int> sources,targets;
-          for(int pe=0;pe<8;pe++) if(pe%stride==0 && (fs<0||fs==pe) && pe%4==sn) sources.push_back(pe);
-          for(int pe=8;pe<16;pe++) if(pe%stride==0 && (ft<0||ft==pe) && pe%4==tn) targets.push_back(pe);
-          if(!sources.empty()&&!targets.empty()) groups.push_back({sources,targets});
-        }
-        for(uint64_t task=0;task<64;task++) {
-          auto route=SelectProxyDataRoute({&partial,0,8,8,16,match,fs,ft},task);
-          if(groups.empty()) { ASSERT_TRUE(route.source_pe==-1&&route.target_pe==-1); continue; }
-          uint64_t index = task;
-          if (ft >= 0) {
-            for (int pe = 8; pe < ft; pe++) {
-              index += pe % stride == 0 &&
-                       (!match || (constmem.proxy_nic_plane_ids[pe % 4] >= 0 &&
-                                   constmem.proxy_nic_plane_ids[pe % 4] == constmem.proxy_nic_plane_ids[ft % 4]));
-            }
+    for (int fs : {-1,0,1,3,7}) for (int ft : {-1,8,9,11,15}) {
+      std::vector<std::pair<std::vector<int>,std::vector<int>>> groups;
+      for (int sn=0;sn<4;sn++) for(int tn=0;tn<4;tn++) {
+        if(constmem.proxy_nic_plane_ids[sn]<0 || constmem.proxy_nic_plane_ids[sn]!=constmem.proxy_nic_plane_ids[tn]) continue;
+        std::vector<int> sources,targets;
+        for(int pe=0;pe<8;pe++) if(pe%stride==0 && (fs<0||fs==pe) && pe%4==sn) sources.push_back(pe);
+        for(int pe=8;pe<16;pe++) if(pe%stride==0 && (ft<0||ft==pe) && pe%4==tn) targets.push_back(pe);
+        if(!sources.empty()&&!targets.empty()) groups.push_back({sources,targets});
+      }
+      for(uint64_t task=0;task<64;task++) {
+        auto route=SelectProxyDataRoute({&partial,0,8,8,16,fs,ft},task);
+        if(groups.empty()) { ASSERT_TRUE(route.source_pe==-1&&route.target_pe==-1); continue; }
+        uint64_t index = task;
+        if (ft >= 0) {
+          for (int pe = 8; pe < ft; pe++) {
+            index += pe % stride == 0 &&
+                     (constmem.proxy_nic_plane_ids[pe % 4] >= 0 &&
+                                 constmem.proxy_nic_plane_ids[pe % 4] == constmem.proxy_nic_plane_ids[ft % 4]);
           }
-          auto &g=groups[index%groups.size()];auto round=index/groups.size();
-          ASSERT_TRUE(route.source_pe==g.first[round%g.first.size()] && route.target_pe==g.second[round%g.second.size()]);
         }
+        auto &g=groups[index%groups.size()];auto round=index/groups.size();
+        ASSERT_TRUE(route.source_pe==g.first[round%g.first.size()] && route.target_pe==g.second[round%g.second.size()]);
       }
     }
   }
@@ -311,7 +295,7 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
       for (uint64_t operation = 0; operation < 16; operation++) {
         int sources[8], targets[8];
         const int lanes = BuildProxyDataRouteLanes(
-            {&partial, 0, 8, 8, 16, true}, operation, 8, sources, targets);
+            {&partial, 0, 8, 8, 16}, operation, 8, sources, targets);
         ASSERT_TRUE(lanes > 0 && lanes <= 8);
         for (int lane = 0; lane < lanes; lane++) {
           ASSERT_TRUE(IsProxyDataMember(&partial, sources[lane]));
@@ -367,30 +351,26 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
     for (int nic = 0; nic < 4; nic++) {
       constmem.proxy_nic_plane_ids[nic] = mode == 1 ? nic : nic / 2;
     }
-    for (bool matching : {false, true}) {
-      for (uint64_t operation = 0; operation < 32; operation++) {
-        int sources[8], targets[8];
-        ProxyDataRouteCandidates candidates{nullptr, 0, 8, 8, 16, matching};
-        ASSERT_TRUE(BuildProxyDataRouteLanes(candidates, operation, 8, sources, targets) == 8);
-        for (int lane = 0; lane < 8; lane++) {
-          const auto expected = SelectProxyDataRoute(
-              candidates, operation + lane, sources, targets, lane);
-          ASSERT_TRUE(expected.source_pe == sources[lane] && expected.target_pe == targets[lane]);
-          if (matching) {
-            ASSERT_TRUE(AreProxyNicsCompatible(sources[lane] % 4, targets[lane] % 4));
-          }
-          for (int prior = 0; prior < lane; prior++) {
-            ASSERT_TRUE(sources[prior] != sources[lane] && targets[prior] != targets[lane]);
-          }
+    for (uint64_t operation = 0; operation < 32; operation++) {
+      int sources[8], targets[8];
+      ProxyDataRouteCandidates candidates{nullptr, 0, 8, 8, 16};
+      ASSERT_TRUE(BuildProxyDataRouteLanes(candidates, operation, 8, sources, targets) == 8);
+      for (int lane = 0; lane < 8; lane++) {
+        const auto expected = SelectProxyDataRoute(
+            candidates, operation + lane, sources, targets, lane);
+        ASSERT_TRUE(expected.source_pe == sources[lane] && expected.target_pe == targets[lane]);
+        ASSERT_TRUE(AreProxyNicsCompatible(sources[lane] % 4, targets[lane] % 4));
+        for (int prior = 0; prior < lane; prior++) {
+          ASSERT_TRUE(sources[prior] != sources[lane] && targets[prior] != targets[lane]);
         }
-        ASSERT_TRUE(SelectProxyDataRoute(candidates, operation, sources, targets, 8).source_pe == -1);
-
-        candidates.fixed_target = 8;
-        ASSERT_TRUE(BuildProxyDataRouteLanes(candidates, operation, 8, sources, targets) == 1);
-        candidates.fixed_target = -1;
-        candidates.fixed_source = 0;
-        ASSERT_TRUE(BuildProxyDataRouteLanes(candidates, operation, 8, sources, targets) == 1);
       }
+      ASSERT_TRUE(SelectProxyDataRoute(candidates, operation, sources, targets, 8).source_pe == -1);
+
+      candidates.fixed_target = 8;
+      ASSERT_TRUE(BuildProxyDataRouteLanes(candidates, operation, 8, sources, targets) == 1);
+      candidates.fixed_target = -1;
+      candidates.fixed_source = 0;
+      ASSERT_TRUE(BuildProxyDataRouteLanes(candidates, operation, 8, sources, targets) == 1);
     }
   }
   constmem.num_pes = 12;
@@ -412,9 +392,9 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
       TeamInfo info{0, stride, 12 / stride};
       GDATeam team{&info};
       team.num_pes = info.size;
-      team.in_team_proxy_ipc_domain_count = 3;
+      team.in_team_ipc_domain_count = 3;
       for (int domain = 0; domain < 3; domain++) {
-        team.in_team_proxy_ipc_domain_first_pes[domain] = 4 * domain;
+        team.in_team_ipc_domain_first_pes[domain] = 4 * domain;
       }
       const auto view = GetProxyTeamView(&team, 0, stride, info.size);
       int expected = 0;
@@ -483,22 +463,20 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
     for (int stride : {1, 2, 3}) {
       TeamInfo info{0, stride, 15 / stride + 1};
       GDATeam partial{&info};
-      for (bool matching : {false, true}) {
-        for (int source : {-1, 0}) {
-          for (int target : {-1, 8}) {
-            for (uint64_t operation = 0; operation < 16; operation++) {
-              ProxyDataRouteCandidates candidates{&partial, 0, 8, 8, 16, matching, source, target};
-              int sources[8], targets[8];
-              const int lanes = BuildProxyDataRouteLanes(candidates, operation, 8, sources, targets);
-              for (int lane = 0; lane < lanes; lane++) {
-                const auto expected = SelectProxyDataRoute(
-                    candidates, operation + lane, sources, targets, lane);
-                ASSERT_TRUE(expected.source_pe == sources[lane] && expected.target_pe == targets[lane]);
-              }
-              const auto exhausted = SelectProxyDataRoute(
-                  candidates, operation + lanes, sources, targets, lanes);
-              ASSERT_TRUE(exhausted.source_pe == -1 && exhausted.target_pe == -1);
+      for (int source : {-1, 0}) {
+        for (int target : {-1, 8}) {
+          for (uint64_t operation = 0; operation < 16; operation++) {
+            ProxyDataRouteCandidates candidates{&partial, 0, 8, 8, 16, source, target};
+            int sources[8], targets[8];
+            const int lanes = BuildProxyDataRouteLanes(candidates, operation, 8, sources, targets);
+            for (int lane = 0; lane < lanes; lane++) {
+              const auto expected = SelectProxyDataRoute(
+                  candidates, operation + lane, sources, targets, lane);
+              ASSERT_TRUE(expected.source_pe == sources[lane] && expected.target_pe == targets[lane]);
             }
+            const auto exhausted = SelectProxyDataRoute(
+                candidates, operation + lanes, sources, targets, lanes);
+            ASSERT_TRUE(exhausted.source_pe == -1 && exhausted.target_pe == -1);
           }
         }
       }
@@ -577,9 +555,9 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
         TeamInfo info{0, stride, 11 / stride + 1};
         GDATeam team{&info};
         team.num_pes = info.size;
-        team.in_team_proxy_ipc_domain_count = 3;
+        team.in_team_ipc_domain_count = 3;
         for (int domain = 0; domain < 3; domain++) {
-          team.in_team_proxy_ipc_domain_first_pes[domain] = 4 * domain;
+          team.in_team_ipc_domain_first_pes[domain] = 4 * domain;
         }
         const auto view = GetProxyTeamView(&team, 0, stride, info.size);
         for (uint64_t operation = 0; operation < 32; operation++) {
@@ -616,9 +594,9 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
       TeamInfo info{start, stride, (11 - start) / stride + 1};
       GDATeam team{&info};
       team.num_pes = info.size;
-      team.in_team_proxy_ipc_domain_count = 3;
+      team.in_team_ipc_domain_count = 3;
       for (int domain = 0; domain < 3; domain++) {
-        team.in_team_proxy_ipc_domain_first_pes[domain] = firsts[domain];
+        team.in_team_ipc_domain_first_pes[domain] = firsts[domain];
       }
       ProxyTeamView view{&team, false, 3};
       for (int domain = 0; domain < 3; domain++) {
@@ -670,10 +648,10 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
   constmem.world_proxy_ipc_domain_first_pes[0] = 0;
   constmem.world_proxy_ipc_domain_first_pes[1] = 8;
   constmem.world_proxy_nic_name_count = 4;
-  constmem.world_proxy_nic_layout_available = true;
+  constmem.world_proxy_pe_nic_map_available = true;
   constmem.proxy_network_planes_enabled = false;
   for (int pe = 0; pe < 16; pe++) constmem.world_proxy_pe_nic_name_ids[pe] = (pe % 8) / 2;
-  ProxyDataRouteCandidates task{nullptr, 0, 8, 8, 16, true};
+  ProxyDataRouteCandidates task{nullptr, 0, 8, 8, 16};
   for (uint64_t operation = 0; operation < 16; operation++) {
     auto direct = PlanProxyTransfer(task, 2, 11, operation);
     ASSERT_TRUE(direct.kind == ProxyTransferKind::Rdma);
@@ -702,8 +680,9 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
   }
   constmem.proxy_route_round_robin = false;
   ASSERT_TRUE(PlanProxyTransfer(task, -1, 11, 0).kind == ProxyTransferKind::Unavailable);
-  ASSERT_TRUE(ClassifyProxyTransfer(0, 7, true) == ProxyTransferKind::Ipc);
-  ASSERT_TRUE(ClassifyProxyTransfer(0, 8, false) == ProxyTransferKind::Rdma);
+  ASSERT_TRUE(ClassifyProxyTransfer(0, 7) == ProxyTransferKind::Ipc);
+  ASSERT_TRUE(ClassifyProxyTransfer(0, 8) == ProxyTransferKind::Rdma);
+  ASSERT_TRUE(ClassifyProxyTransfer(0, 11) == ProxyTransferKind::Proxy);
   constmem.proxy_network_planes_enabled = true;
   constmem.proxy_nic_plane_ids[0] = constmem.proxy_nic_plane_ids[3] = 0;
   constmem.proxy_nic_plane_ids[1] = constmem.proxy_nic_plane_ids[2] = 1;
@@ -727,7 +706,7 @@ TEST(ProxyRouteDevice, HostRoutingModel) {
     for (int target = 8; target < 16; target++) {
       for (int source = 0; source < 8; source++) {
         ASSERT_TRUE(IsDirectAlltoallSource(cached, 0, source, target) ==
-               (ClassifyProxyTransfer(source, target, true) == ProxyTransferKind::Rdma));
+               (ClassifyProxyTransfer(source, target) == ProxyTransferKind::Rdma));
       }
     }
   }

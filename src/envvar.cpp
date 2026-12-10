@@ -160,6 +160,12 @@ namespace envvar {
       "");
     const var<std::string> pxn_route_policy("PXN_ROUTE_POLICY",
       "PXN data routing: auto prefers actual owners; proxy uses proxy round-robin", "auto");
+    const var<bool> pxn_onesided_ipc_mr("PXN_ONESIDED_IPC_MR",
+      "Allow single-NIC proxy workers to register IPC peer heaps for direct DMA", false);
+    const var<size_t> pxn_onesided_chunk_size("PXN_ONESIDED_CHUNK_SIZE",
+      "Device PXN worker staging bytes: multiple of 16, from 16384 to 262144", 256 * 1024);
+    const var<size_t> pxn_onesided_worker_waves("PXN_ONESIDED_WORKER_WAVES",
+      "Cooperative waves in each device PXN worker, from 1 to 8", 8);
     const var<bool> disable_pxn("DISABLE_PXN",
       "Disable constrained proxy routing for GDA collectives. 0: enable PXN; 1: disable PXN",
       true);

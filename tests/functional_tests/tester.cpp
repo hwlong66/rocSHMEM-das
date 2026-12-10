@@ -89,6 +89,7 @@
 #include "host_ctx_create_tester.hpp"
 #include "team_split_2d_tester.hpp"
 #include "host_team_sync_barrier_tester.hpp"
+#include "onesided_multi_pe_tester.hpp"
 #include "broadcast_wave_tester.hpp"
 #include "alltoall_wave_tester.hpp"
 #if defined(USE_GDA)
@@ -258,6 +259,10 @@ Tester::Tester(TesterArguments args) : args(args) {
         volume_applied = false;
         break;
     }
+    if (args.numprocs > 2 && supports_onesided_multi_pe(_type)) {
+      // Limit aggregate Volume across all pairs; each workgroup issues one operation.
+      max_msg_size = args.max_volume_size / (args.numprocs / 2) / args.num_wgs;
+    }
     if (!volume_applied) {
       if (args.myid == 0) {
         std::cerr << "Test " << args.algorithm << " does not support -v; use -s instead.\n";
@@ -300,6 +305,14 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
     CHECK_HIP(hipGetDevice(&device_id));
     CHECK_HIP(hipGetDeviceProperties(&props, device_id));
     args.wg_size = props.warpSize * args.num_wf;
+  }
+
+  if (args.numprocs > 2 && supports_onesided_multi_pe(type)) {
+    testers.push_back(new OnesidedMultiPeTester(args, ROCSHMEM_SIGNAL_SET));
+    if (!args.single_instance && supports_onesided_signal_modes(type)) {
+      testers.push_back(new OnesidedMultiPeTester(args, ROCSHMEM_SIGNAL_ADD));
+    }
+    return testers;
   }
 
   switch (type) {
@@ -1433,6 +1446,11 @@ bool Tester::AlignBwWithRccl(TesterArguments args, uint64_t size, double time_us
   return is_match;
 }
 
+double Tester::elapsedMicroseconds() {
+  timerAvgInMicroseconds();
+  return gpuCyclesToMicroseconds(max_end_time - min_start_time);
+}
+
 void Tester::print(uint64_t size) {
   if (args.myid != 0 || !_print_results) {
     return;
@@ -1444,8 +1462,7 @@ void Tester::print(uint64_t size) {
   size_t total_size = size_factor * size * num_timed_msgs;
   size_t volume = total_size / num_loops;
 
-  [[maybe_unused]] double timer_avg = timerAvgInMicroseconds();
-  double time_us = gpuCyclesToMicroseconds(max_end_time - min_start_time);
+  double time_us = elapsedMicroseconds();
   double time_s = time_us / 1e6;
 
   double latency = time_us / num_loops / rtt_factor;
@@ -1504,6 +1521,7 @@ void Tester::print(uint64_t size) {
            field_width, float_precision, msg_rate);
   }
 
+  postPrint(size);
   fflush(stdout);
 }
 

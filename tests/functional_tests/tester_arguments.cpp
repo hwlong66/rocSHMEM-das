@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <rocshmem/rocshmem.hpp>
 
+#include "onesided_multi_pe_tester.hpp"
 #include "tester.hpp"
 
 using namespace rocshmem;
@@ -147,6 +148,19 @@ TesterArguments::TesterArguments(int argc, char *argv[]) {
         exit(-1);
       }
       batch_quiet = (value == "1");
+    } else if (arg == "--pair-offset") {
+      if (++i == argc) {
+        std::cerr << "Missing value for --pair-offset\n";
+        exit(EXIT_FAILURE);
+      }
+      char *end = nullptr;
+      errno = 0;
+      const long value = std::strtol(argv[i], &end, 10);
+      if (errno || end == argv[i] || *end || value < 0 || value > INT_MAX) {
+        std::cerr << "Invalid --pair-offset\n";
+        exit(EXIT_FAILURE);
+      }
+      pair_offset = static_cast<int>(value);
     } else if (arg == "-single") {
       single_instance = true;
     } else if (arg == "-noverif" || arg == "-nocheck") {
@@ -323,6 +337,7 @@ void TesterArguments::show_usage(std::string executable_name) {
   std::cout << "\t-bq <0|1> enable batch-boundary quiet (default: 1; disabled by -noverif)\n";
   std::cout << "\t-noverif|-nocheck disable buffer verification\n";
   std::cout << "\t--num-wf <number of wave-fronts per workgroup> (detected at runtime via HIP, overwrites -z if used)\n";
+  std::cout << "\t--pair-offset N rotate multi-PE one-sided targets (default 0)\n";
   std::cout << "\t-single create one tester per test, preferring float\n";
 }
 
@@ -343,6 +358,15 @@ void TesterArguments::get_arguments() {
   myid = rocshmem_my_pe();
 
   TestType type = (TestType)algorithm;
+
+  if (pair_offset >= 0 &&
+      (!supports_onesided_multi_pe(type) || pair_offset >= numprocs / 2)) {
+    if (myid == 0) {
+      std::cerr << "--pair-offset requires a supported one-sided test and 0 <= offset < PEs/2\n";
+    }
+    rocshmem_global_exit(EXIT_FAILURE);
+  }
+  if (numprocs > 2 && supports_onesided_multi_pe(type)) return;
 
   // Check if test requires exactly 2 PEs
   // Tests that support arbitrary number of PEs are excluded

@@ -541,6 +541,9 @@ namespace envvar {
     extern const var<bool> align_bw_with_rccl;
     extern const var<bool> disable_pxn;
     extern const var<std::string> pxn_route_policy;
+    extern const var<bool> pxn_onesided_ipc_mr;
+    extern const var<size_t> pxn_onesided_chunk_size;
+    extern const var<size_t> pxn_onesided_worker_waves;
     extern const var<std::string> net_plane;
     extern const var<int> max_num_wgs_on_stream;
     extern const var<int> num_threads_on_stream;

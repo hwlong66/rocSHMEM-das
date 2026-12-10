@@ -76,6 +76,7 @@ set(FUNCTIONAL_TEST_SOURCES
     wavefront_dp_primitives.cpp
     amo_dp_standard_tester.cpp
     flood_tester.cpp
+    onesided_multi_pe_tester.cpp
     flood_amo_tester.cpp
     device_bitcode_tester.cpp
     library_info_tester.cpp

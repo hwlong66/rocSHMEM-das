@@ -17,8 +17,8 @@ __device__ void GDAContext::internal_fcollect_wg_ipc_domain_pxn(GDATeam *team_ob
                                                                   int elem_offset, int elem_count) {
   const auto *info = team_obj->tinfo_wrt_world;
   const auto view = proxy::GetProxyTeamView(team_obj, info->pe_start, info->stride, team_obj->num_pes);
-  const uint64_t operation = team_obj->proxy_data_route_sequence + team_obj->pool_index_;
-  const int *domain_proxies = internal_build_collective_proxy_plan_wg(team_obj, operation);
+  const uint64_t route_sequence = team_obj->proxy_data_route_sequence + team_obj->pool_index_;
+  const int *domain_proxies = internal_build_collective_proxy_plan_wg(team_obj, route_sequence);
   constexpr size_t scratch_elements = ROCSHMEM_REDUCE_MIN_WRKDATA_SIZE * sizeof(double) / sizeof(T);
   T *packed = reinterpret_cast<T *>(team_obj->pWrk);
   __shared__ proxy::ProxyDomainMembers domain_members[ROCSHMEM_PROXY_MAX_IPC_DOMAINS];

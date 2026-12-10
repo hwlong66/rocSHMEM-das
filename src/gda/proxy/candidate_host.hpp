@@ -37,8 +37,7 @@ inline std::vector<ProxyNicCandidate> BuildLocalNicCandidates(const std::vector<
 
   for (size_t nic_index = 0; nic_index < selected_nics.size(); nic_index++) {
 
-    // Use the same order as select_nics(): it is the actual QP/NIC set and
-    // already reflects OAM auto-topology for the default single-NIC path.
+    // Use the actual QP/NIC selection order so priority zero is the first NIC.
     candidates.push_back({my_pe, ipc_domain_first_pe, selected_nics[nic_index], static_cast<int>(nic_index)});
   }
 
@@ -139,6 +138,7 @@ std::vector<ProxyNicCandidate> GatherProxyCandidates(
     max_candidates = std::max(max_candidates, peer.candidate_count);
   }
 
+  // Pad each PE's candidate area so the plane string follows at a fixed offset.
   const size_t config_offset = static_cast<size_t>(max_candidates) * sizeof(ProxyNicCandidateWire);
   const size_t width = config_offset + static_cast<size_t>(config_size) + 1;
 
@@ -173,6 +173,7 @@ std::vector<ProxyNicCandidate> GatherProxyCandidates(
   for (size_t pe = 0; pe < metadata.size(); pe++) {
     const char *record = buffer.data() + pe * width;
 
+    // Bootstrap validates the length. The exchange also verifies the contents.
     if (std::memcmp(record + config_offset, planes.canonical.c_str(), config_size + 1) != 0) {
       throw std::invalid_argument("NET_PLANE differs between PEs");
     }

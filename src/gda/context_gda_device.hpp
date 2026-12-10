@@ -36,12 +36,20 @@ namespace rocshmem {
 class QueuePair;
 namespace proxy {
 struct WorldAlltoallPlan;
+inline constexpr size_t kOnesidedProxyChunk = 16 * 1024;
+inline constexpr size_t kOnesidedProxyMaxChunk = 512 * 1024;
+struct OnesidedProxySlot;
+enum class OnesidedProxyAtomic : uint8_t { None, Add, CompareSwap, Swap, And, Or, Xor };
+struct OnesidedProxyControl;
+struct OnesidedProxyWorker;
 struct ProxyTransferTask;
 enum class ProxyTransferPhase;
 }
 
 class GDAContext : public Context {
  public:
+  __device__ void run_onesided_proxy(proxy::OnesidedProxySlot *slots,
+      proxy::OnesidedProxyControl *control, int domain_size, size_t chunk_bytes);
 
 #if defined(USE_DAS)
   // DAS implementations called by the original collective entry points.
@@ -490,10 +498,10 @@ class GDAContext : public Context {
       GDATeam *team_obj = nullptr);
 
   __device__ __noinline__ const int *internal_build_collective_proxy_plan_wg(
-      GDATeam *team_obj, uint64_t operation);
+      GDATeam *team_obj, uint64_t route_sequence);
 
   __device__ __noinline__ const int *internal_build_reduction_proxy_plan_wg(
-      GDATeam *team_obj, uint64_t operation, int requested_lanes, int &lanes);
+      GDATeam *team_obj, uint64_t route_sequence, int requested_lanes, int &lanes);
 
   __device__ __noinline__ const proxy::WorldAlltoallPlan *internal_build_alltoall_proxy_plan_wg(GDATeam *team_obj,
       int source_ipc_domain_first_pe);
@@ -699,6 +707,39 @@ class GDAContext : public Context {
   __device__ void internal_ring_allreduce_wave(T *dst, const T *src, int nelems,
       GDATeam *team_obj, int n_seg, int seg_size, int chunk_size,
       ActiveWFInfo &wf_info);
+
+  proxy::OnesidedProxySlot *onesided_proxy_slots_{nullptr};  // Proxy inboxes in the GPU symmetric heap.
+
+  int *onesided_device_routes_{nullptr};  // GPU table mapping target PE to sender PE.
+
+  __device__ int get_onesided_proxy_agent(int pe);
+  __device__ proxy::OnesidedProxySlot *get_onesided_proxy_inbox(int agent, int &local_agent);
+
+  __device__ __attribute__((noinline)) bool try_proxy_rma(
+      void *dest, const void *source, size_t bytes, int pe, bool is_put, bool blocking,
+      uint64_t *sig_addr = nullptr, uint64_t signal = 0, int sig_op = 0,
+      int dp_qp = -1);
+
+  __device__ __attribute__((noinline)) bool try_proxy_atomic(void *dest, int pe,
+      proxy::OnesidedProxyAtomic op, uint64_t value, uint64_t compare, uint64_t *result,
+      int dp_qp = -1);
+
+  template <proxy::OnesidedProxyAtomic Op, typename T>
+  __device__ bool try_proxy_fetch_atomic(void *dst, int pe, T value, T &result,
+                                         uint64_t compare = 0);
+
+  __device__ void apply_put_signal(uint64_t *sig_addr, uint64_t signal, int sig_op,
+      int pe, int qp_index, ActiveWFInfo &wf_info);
+
+  template <ThreadScope Scope, bool Blocking>
+  __device__ void submit_put_signal(void *dest, const void *source, size_t bytes,
+      uint64_t *sig_addr, uint64_t signal, int sig_op, int pe);
+
+  __device__ __attribute__((noinline)) void quiet_onesided_proxy(int target = -1, int dp_qp = -1);
+
+  template <bool IsPut, bool Blocking>
+  __device__ void submit_rma(void *dest, const void *source,
+      size_t nelems, int pe, ThreadScope scope = ThreadScope::thread);
 
   __device__ void internal_putmem(void *dest, const void *source,
       size_t nelems, int pe, int qp_index, ActiveWFInfo &wf_info);

@@ -42,6 +42,7 @@
 #include <hip/hip_runtime.h>
 
 #include <cstdlib>
+#include <type_traits>
 
 #include "rocshmem/rocshmem_config.h"  // NOLINT(build/include_subdir)
 #include "rocshmem/rocshmem.hpp"
@@ -2365,7 +2366,14 @@ __device__ T rocshmem_atomic_fetch(rocshmem_ctx_t ctx, T *source, int pe) {
   LOGD_API("device::atomic_fetch (ctx=%zd, source=%p, pe=%d w%d)",
     ctx.ctx_opaque, source, pe, translate_pe(ctx, pe));
 
-  return direct_ctx_amo_fetch_add<T>(ctx, source, 0, pe);
+  if constexpr (std::is_floating_point_v<T>) {
+    // Integer FetchAdd(0) preserves signed zero and NaN payloads on every backend.
+    using Bits = AtomicBits<T>;
+    const auto bits = direct_ctx_amo_fetch_add<Bits>(ctx, source, 0, pe);
+    return __builtin_bit_cast(T, bits);
+  } else {
+    return direct_ctx_amo_fetch_add<T>(ctx, source, 0, pe);
+  }
 }
 
 template <typename T>
@@ -2400,7 +2408,12 @@ __device__ void rocshmem_atomic_set(rocshmem_ctx_t ctx, T *dest, T val,
   LOGD_API("device::atomic_set (ctx=%zd, dest=%p, val=%g, pe=%d w%d)",
     ctx.ctx_opaque, dest, (double)val, pe, translate_pe(ctx, pe));
 
-  direct_ctx_amo_set<T>(ctx, dest, val, pe);
+  if constexpr (std::is_floating_point_v<T>) {
+    using Bits = AtomicBits<T>;
+    direct_ctx_amo_set<Bits>(ctx, dest, __builtin_bit_cast(Bits, val), pe);
+  } else {
+    direct_ctx_amo_set<T>(ctx, dest, val, pe);
+  }
 }
 
 template <typename T>
@@ -2409,7 +2422,13 @@ __device__ T rocshmem_atomic_swap(rocshmem_ctx_t ctx, T *dest, T val,
   LOGD_API("device::atomic_swap (ctx=%zd, dest=%p, val=%g, pe=%d w%d)",
     ctx.ctx_opaque, dest, (double)val, pe, translate_pe(ctx, pe));
 
-  return direct_ctx_amo_swap<T>(ctx, dest, val, pe);
+  if constexpr (std::is_floating_point_v<T>) {
+    using Bits = AtomicBits<T>;
+    const auto old = direct_ctx_amo_swap<Bits>(ctx, dest, __builtin_bit_cast(Bits, val), pe);
+    return __builtin_bit_cast(T, old);
+  } else {
+    return direct_ctx_amo_swap<T>(ctx, dest, val, pe);
+  }
 }
 
 template <typename T>

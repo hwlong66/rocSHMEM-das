@@ -38,16 +38,17 @@ struct WorldProxySyncLayout {
 };
 
 /**
- * @brief Validate the selected per-domain proxies used by WORLD synchronization.
+ * @brief Validate WORLD coverage and assemble the synchronization layout.
  *
  * @param candidates Globally exchanged NIC candidates.
- * @param sync_layout Selected stable endpoint and NIC for each participating domain.
+ * @param domain_proxy_layout Selected stable endpoint and NIC for each participating domain.
  * @param num_pes Number of world PEs.
  * @param max_sync_slots Available world-rank synchronization slots.
+ * @param policy NIC compatibility policy used to validate the selected proxies.
  * @return Ordered IPC domain first PEs and proxy PEs, or an invalid layout.
  */
 inline WorldProxySyncLayout BuildWorldProxySyncLayout(const std::vector<ProxyNicCandidate> &candidates,
-                                                      const DomainProxyLayout &sync_layout,
+                                                      const DomainProxyLayout &domain_proxy_layout,
                                                       int num_pes, int max_sync_slots, const NetworkPlanePolicy &policy = {}) {
   WorldProxySyncLayout layout;
 
@@ -70,6 +71,7 @@ inline WorldProxySyncLayout BuildWorldProxySyncLayout(const std::vector<ProxyNic
   std::string reference_nic;
   int next_pe = 0;
 
+  // The device uses ordered domain starts to resolve contiguous PE ranges.
   for (const auto &ipc_domain : ipc_domain_members) {
     const int ipc_domain_first_pe = ipc_domain.first;
     const int local_pe_count = static_cast<int>(ipc_domain.second.size());
@@ -86,16 +88,17 @@ inline WorldProxySyncLayout BuildWorldProxySyncLayout(const std::vector<ProxyNic
 
     layout.ipc_domain_first_pes.push_back(ipc_domain_first_pe);
     next_pe += local_pe_count;
-    const auto proxy = sync_layout.proxy_pe_by_ipc_domain_first_pe.find(ipc_domain_first_pe);
-    const auto nic = sync_layout.nic_by_ipc_domain_first_pe.find(ipc_domain_first_pe);
+    const auto proxy = domain_proxy_layout.proxy_pe_by_ipc_domain_first_pe.find(ipc_domain_first_pe);
+    const auto nic = domain_proxy_layout.nic_by_ipc_domain_first_pe.find(ipc_domain_first_pe);
 
-    if (proxy == sync_layout.proxy_pe_by_ipc_domain_first_pe.end() ||
-        nic == sync_layout.nic_by_ipc_domain_first_pe.end() || !ipc_domain.second.count(proxy->second)) {
+    if (proxy == domain_proxy_layout.proxy_pe_by_ipc_domain_first_pe.end() ||
+        nic == domain_proxy_layout.nic_by_ipc_domain_first_pe.end() || !ipc_domain.second.count(proxy->second)) {
       return {};
     }
 
     bool advertised = false;
 
+    // WORLD sync uses the representative's selected priority-zero NIC.
     for (const auto &candidate : candidates) {
       advertised |= candidate.ipc_domain_first_pe == ipc_domain_first_pe &&
                     candidate.proxy_pe == proxy->second && candidate.nic_name == nic->second &&
@@ -110,8 +113,8 @@ inline WorldProxySyncLayout BuildWorldProxySyncLayout(const std::vector<ProxyNic
 
   if (next_pe != num_pes || layout.ipc_domain_first_pes.size() < 2 ||
       layout.ipc_domain_first_pes.size() > ROCSHMEM_PROXY_MAX_IPC_DOMAINS ||
-      sync_layout.proxy_pe_by_ipc_domain_first_pe.size() != ipc_domain_members.size() ||
-      sync_layout.nic_by_ipc_domain_first_pe.size() != ipc_domain_members.size()) {
+      domain_proxy_layout.proxy_pe_by_ipc_domain_first_pe.size() != ipc_domain_members.size() ||
+      domain_proxy_layout.nic_by_ipc_domain_first_pe.size() != ipc_domain_members.size()) {
     return {};
   }
 
@@ -119,12 +122,14 @@ inline WorldProxySyncLayout BuildWorldProxySyncLayout(const std::vector<ProxyNic
 }
 
 /**
- * @brief Check whether equal local PE slots form valid WORLD data routes.
+ * @brief Check whether contiguous, equal-sized IPC domains have compatible NICs
+ *        at matching local PE positions.
  *
  * @param candidates Globally exchanged NIC candidates.
  * @param num_pes Number of world PEs.
  * @param local_pe_count Number of PEs in each required equal-size IPC domain.
- * @return true when corresponding slots own compatible NICs.
+ * @param policy NIC compatibility policy for matching local PE positions.
+ * @return true when all required domains and matching NICs pass validation.
  */
 inline bool CanUseAlignedWorldProxyData(const std::vector<ProxyNicCandidate> &candidates, int num_pes,
                                         int local_pe_count, const NetworkPlanePolicy &policy = {}) {
@@ -162,6 +167,7 @@ inline bool CanUseAlignedWorldProxyData(const std::vector<ProxyNicCandidate> &ca
     }
   }
 
+  // Compare equal local slots against the first IPC domain.
   for (int pe = local_pe_count; pe < num_pes; pe++) {
     const auto &local_nic = selected_nics[pe];
     const auto &first_ipc_domain_nic = selected_nics[pe % local_pe_count];
@@ -174,7 +180,7 @@ inline bool CanUseAlignedWorldProxyData(const std::vector<ProxyNicCandidate> &ca
   return true;
 }
 
-struct WorldNicLayout {
+struct WorldPeNicMap {
   std::vector<std::string> nic_names;
   std::vector<int> pe_nic_name_ids;
 
@@ -182,17 +188,17 @@ struct WorldNicLayout {
 };
 
 /**
- * @brief Build deterministic NIC IDs for WORLD multi-lane data routing.
+ * @brief Map each WORLD PE to its selected NIC-name ID.
  *
- * This layout accepts exactly one candidate per world PE, all with priority
- * zero. NIC names are sorted so every PE assigns the same ID to a given name.
+ * Each PE must advertise exactly one priority-zero NIC. Sort unique NIC
+ * names so the same NIC name gets the same ID on every PE.
  *
  * @param candidates Globally exchanged NIC candidates.
  * @param world_pe_count Number of world PEs.
- * @param device_layout_capacity Capacity of the device-side PE/NIC arrays.
- * @return NIC names and one NIC ID per PE, or an invalid layout.
+ * @param device_layout_capacity Maximum PE count in the device-side map.
+ * @return Sorted NIC names and one NIC ID per PE, or an empty map.
  */
-inline WorldNicLayout BuildWorldNicLayout(const std::vector<ProxyNicCandidate> &candidates,
+inline WorldPeNicMap BuildWorldPeNicMap(const std::vector<ProxyNicCandidate> &candidates,
                                           int world_pe_count, int device_layout_capacity) {
   if (world_pe_count < 1 || world_pe_count > device_layout_capacity) {
     return {};
@@ -224,7 +230,8 @@ inline WorldNicLayout BuildWorldNicLayout(const std::vector<ProxyNicCandidate> &
     }
   }
 
-  WorldNicLayout layout;
+  WorldPeNicMap layout;
+  // Assign IDs by sorted name so every PE builds the same NIC-ID table.
   layout.nic_names.assign(unique_nic_names.begin(), unique_nic_names.end());
   std::map<std::string, int> nic_id_by_name;
 
@@ -265,7 +272,8 @@ inline bool TeamContainsPe(int pe_start, int stride, int team_size, int world_pe
  * @param pe_start First world PE in the team.
  * @param stride World-rank stride between team members.
  * @param team_size Number of team members.
- * @return The lowest-priority-sum compatible layout, or an invalid layout.
+ * @param policy NIC compatibility policy for selecting one group across domains.
+ * @return Compatible per-domain proxies with the lowest summed priority, or an invalid layout.
  */
 inline DomainProxyLayout BuildFixedDomainProxyLayout(const std::vector<ProxyNicCandidate> &candidates,
                                                 int pe_start, int stride, int team_size,
@@ -300,6 +308,7 @@ inline DomainProxyLayout BuildFixedDomainProxyLayout(const std::vector<ProxyNicC
   DomainProxyLayout best;
   int best_priority = std::numeric_limits<int>::max();
 
+  // Consider a NIC group only if it can supply a team member in every domain.
   for (const auto &nic_name : nic_names) {
     std::map<int, int> proxies;
     std::map<int, std::string> selected_nics;
@@ -308,6 +317,7 @@ inline DomainProxyLayout BuildFixedDomainProxyLayout(const std::vector<ProxyNicC
     for (int ipc_domain_first_pe : participating_ipc_domains) {
       const ProxyNicCandidate *selected = nullptr;
 
+      // Prefer the lowest NIC priority, then the lowest world PE for a stable tie-break.
       for (const auto &candidate : candidates) {
         if (candidate.ipc_domain_first_pe != ipc_domain_first_pe || policy.group(candidate.nic_name) != nic_name ||
             candidate.nic_priority < 0 || !TeamContainsPe(pe_start, stride, team_size, candidate.proxy_pe)) {
@@ -362,7 +372,7 @@ struct ProxyRoutingState {
   std::vector<int> world_pe_nic_name_ids;  // World PE -> global NIC-name ID, not a local device index.
   int world_nic_name_count = 0;  // Number of distinct NIC names in the WORLD mapping.
 
-  bool has_world_nic_layout() const { return !world_pe_nic_name_ids.empty(); }
+  bool has_world_pe_nic_map() const { return !world_pe_nic_name_ids.empty(); }
 };
 
 }  // namespace rocshmem::proxy

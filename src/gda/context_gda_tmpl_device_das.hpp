@@ -14,8 +14,9 @@
 #include "rocshmem/rocshmem_config.h"
 
 #if defined(USE_DAS)
-#include "gda/proxy/entry_device.hpp"
-#include "gda/proxy/transfer_device.hpp"
+#include "gda/proxy/collectives/entry_device.hpp"
+#include "gda/proxy/collectives/plan_device.hpp"
+#include "gda/proxy/collectives/transfer_device.hpp"
 #include "gda/collectives/common_device.hpp"
 #include "gda/collectives/broadcast_device.hpp"
 #include "gda/collectives/fcollect_device.hpp"

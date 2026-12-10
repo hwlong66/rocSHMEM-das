@@ -61,7 +61,7 @@ void init_constant_memory(void) {
     for (size_t i = 0; i < plane_ids.size(); i++) {
       constmem_values.proxy_nic_plane_ids[i] = plane_ids[i];
     }
-    constmem_values.world_proxy_nic_layout_available = gda_backend->world_proxy_nic_layout_available();
+    constmem_values.world_proxy_pe_nic_map_available = gda_backend->world_proxy_pe_nic_map_available();
     constmem_values.world_proxy_nic_name_count = gda_backend->world_proxy_nic_name_count();
     const auto& pe_nic_name_ids = gda_backend->world_proxy_pe_nic_name_ids();
     for (size_t i = 0; i < pe_nic_name_ids.size(); i++) {
@@ -72,6 +72,11 @@ void init_constant_memory(void) {
 
   CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(constmem), &constmem_values, sizeof(constmem_t)));
   sync_device_modules();
+#if defined(USE_GDA)
+  if (constmem_values.backend_type == BackendType::GDA_BACKEND) {
+    static_cast<GDABackend *>(backend)->setup_onesided_proxy();
+  }
+#endif
 }
 
 }
