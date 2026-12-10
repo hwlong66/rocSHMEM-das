@@ -75,6 +75,7 @@ class GDAContext {
 };
 }
 #include "gda/proxy/route_device.hpp"
+#include "gda/proxy/collectives/plan_device.hpp"
 
 namespace rocshmem::proxy {
 struct ReferenceAssignment {

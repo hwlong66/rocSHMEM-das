@@ -31,9 +31,14 @@
 #include "log.hpp"
 #include "context_gda_device.hpp"
 #include "context_gda_tmpl_device.hpp"
+#include "gda/proxy/onesided/device.hpp"
+
+#if !defined(__HIP_DEVICE_COMPILE__)
+#include "gda/proxy/onesided/host.hpp"
+#endif
 
 #if defined(USE_DAS)
-#include "gda/proxy/sync_device.hpp"
+#include "gda/proxy/collectives/sync_device.hpp"
 #endif
 
 namespace rocshmem {
@@ -68,6 +73,8 @@ __host__ GDAContext::GDAContext(Backend *b, unsigned int ctx_id)
                       num_qps * sizeof(QueuePair),
                       hipMemcpyDefault));
 
+  onesided_proxy_slots_ = backend->onesided_proxy_slots_;
+  onesided_device_routes_ = backend->onesided_device_routes_;
   ipcImpl_.initFrom(backend->ipcImpl);
   ipcImpl_.assignSdmaChannel(ctx_id);
 }
@@ -106,6 +113,25 @@ __host__ GDAContext::~GDAContext() {
   CHECK_HIP(hipFree(qps));
 }
 
+/**
+ * @brief Dispatch cross-domain blocking and NBI RMA after the API’s IPC fast path.
+ */
+template <bool IsPut, bool Blocking>
+__device__ void GDAContext::submit_rma(
+    void *dest, const void *source, size_t nelems, int pe, ThreadScope scope) {
+  if (onesided_proxy_slots_ && try_proxy_rma(dest, source, nelems, pe, IsPut, Blocking)) {
+    return;
+  }
+  ActiveWFInfo wf_info(pe, scope);
+  auto &qp = qps[get_qp_index(pe, wf_info)];
+  if constexpr (IsPut) {
+    qp.put_nbi(dest, source, nelems, wf_info);
+  } else {
+    qp.get_nbi(dest, source, nelems, wf_info);
+  }
+  if constexpr (Blocking) qp.quiet(wf_info);
+}
+
 __device__ void GDAContext::putmem(void *dest, const void *source, size_t nelems,
                                    int pe) {
   int local_pe{-1};
@@ -115,10 +141,7 @@ __device__ void GDAContext::putmem(void *dest, const void *source, size_t nelems
     ipcImpl_.ipcCopy<MemcpyKind::PutBlocking>(remote, const_cast<void *>(source), nelems, local_pe);
     return;
   }
-  ActiveWFInfo wf_info(pe);
-  int qp_index = get_qp_index(pe, wf_info);
-  qps[qp_index].put_nbi(dest, source, nelems, wf_info);
-  qps[qp_index].quiet(wf_info);
+  submit_rma<true, true>(dest, source, nelems, pe);
 }
 
 __device__ void GDAContext::getmem(void *dest, const void *source, size_t nelems,
@@ -130,10 +153,7 @@ __device__ void GDAContext::getmem(void *dest, const void *source, size_t nelems
     ipcImpl_.ipcCopy<MemcpyKind::GetBlocking>(dest, remote, nelems, local_pe);
     return;
   }
-  ActiveWFInfo wf_info(pe);
-  int qp_index = get_qp_index(pe, wf_info);
-  qps[qp_index].get_nbi(dest, source, nelems, wf_info);
-  qps[qp_index].quiet(wf_info);
+  submit_rma<false, true>(dest, source, nelems, pe);
 }
 
 __device__ void GDAContext::putmem_nbi(void *dest, const void *source,
@@ -145,9 +165,7 @@ __device__ void GDAContext::putmem_nbi(void *dest, const void *source,
     ipcImpl_.ipcCopy<MemcpyKind::Put>(remote, const_cast<void *>(source), nelems, local_pe);
     return;
   }
-  ActiveWFInfo wf_info(pe);
-  int qp_index = get_qp_index(pe, wf_info);
-  qps[qp_index].put_nbi(dest, source, nelems, wf_info);
+  submit_rma<true, false>(dest, source, nelems, pe);
 }
 
 __device__ void GDAContext::getmem_nbi(void *dest, const void *source,
@@ -159,12 +177,13 @@ __device__ void GDAContext::getmem_nbi(void *dest, const void *source,
     ipcImpl_.ipcCopy<MemcpyKind::Get>(dest, remote, nelems, local_pe);
     return;
   }
-  ActiveWFInfo wf_info(pe);
-  int qp_index = get_qp_index(pe, wf_info);
-  qps[qp_index].get_nbi(dest, source, nelems, wf_info);
+  submit_rma<false, false>(dest, source, nelems, pe);
 }
 
 __device__ void GDAContext::fence() {
+  // Complete proxy work before fencing the issuer’s IPC and RDMA paths.
+  if (onesided_proxy_slots_) quiet_onesided_proxy();
+
   /**
    * Operations issued by this context may use two backends: RDMA QPs
    * for remote PEs and the IPC fast path, when enabled, for shm-local
@@ -173,7 +192,7 @@ __device__ void GDAContext::fence() {
    * RDMA: A single QP already orders its own traffic through in-order
    * delivery; only the multi-QP case requires an explicit per-QP quiet.
    */
-  if (num_qps_per_pe > 1) {
+  if (num_qps_per_pe > 1 || onesided_proxy_slots_) {
     ActiveWFInfo wf_info(ctx_id_);
     for (uint32_t i = 0; i < num_qps; i++) {
       qps[i].quiet(wf_info);
@@ -191,6 +210,8 @@ __device__ void GDAContext::fence() {
 }
 
 __device__ void GDAContext::fence(int pe) {
+  if (onesided_proxy_slots_) quiet_onesided_proxy(pe);
+
   /**
    * Operations targeting `pe` may use two backends: RDMA QPs for remote
    * PEs and the IPC fast path, when enabled, for shm-local peers. The
@@ -200,7 +221,7 @@ __device__ void GDAContext::fence(int pe) {
    * in-order delivery; only the multi-QP-per-PE case requires an explicit
    * quiet on each QP associated with `pe`.
    */
-  if (num_qps_per_pe > 1) {
+  if (num_qps_per_pe > 1 || onesided_proxy_slots_) {
     ActiveWFInfo wf_info(ctx_id_);
     for(uint32_t i = 0; i < num_qps_per_pe; i++) {
       int qp_index = i * constmem.num_pes + pe;
@@ -227,6 +248,9 @@ __device__ void GDAContext::quiet() {
 }
 
 __device__ void GDAContext::internal_quiet(ActiveWFInfo &wf_info) {
+  // A proxy request completes on the worker’s QP, outside this QP array.
+  if (onesided_proxy_slots_) quiet_onesided_proxy();
+
   for (uint32_t i = 0; i < num_qps; i++) {
     qps[i].quiet(wf_info);
   }
@@ -239,6 +263,7 @@ __device__ void GDAContext::internal_quiet(int qp_index,
 }
 
 __device__ void GDAContext::pe_quiet(size_t pe) {
+  if (onesided_proxy_slots_) quiet_onesided_proxy(static_cast<int>(pe));
   ActiveWFInfo wf_info(ctx_id_);
   for(uint32_t i = 0; i < num_qps_per_pe; i++) {
     int qp_index = i * constmem.num_pes + pe;
@@ -247,7 +272,14 @@ __device__ void GDAContext::pe_quiet(size_t pe) {
   ipcImpl_.ipcQuiet();
 }
 
+/**
+ * @brief Complete direct and proxied DP work for the issuer’s QP index.
+ */
 __device__ void GDAContext::qp_quiet(size_t qp_idx) {
+  if (onesided_proxy_slots_ && is_thread_zero_in_wave()) {
+    quiet_onesided_proxy(-1, static_cast<int>(qp_idx));
+  }
+
   qps[qp_idx].quiet_dp_single_lane();
 }
 
@@ -274,10 +306,7 @@ __device__ void GDAContext::putmem_wg(void *dest, const void *source,
     return;
   }
   if (is_thread_zero_in_block()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wg);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].put_nbi(dest, source, nelems, wf_info);
-    qps[qp_index].quiet(wf_info);
+    submit_rma<true, true>(dest, source, nelems, pe, ThreadScope::wg);
   }
 }
 
@@ -291,10 +320,7 @@ __device__ void GDAContext::getmem_wg(void *dest, const void *source,
     return;
   }
   if (is_thread_zero_in_block()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wg);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].get_nbi(dest, source, nelems, wf_info);
-    qps[qp_index].quiet(wf_info);
+    submit_rma<false, true>(dest, source, nelems, pe, ThreadScope::wg);
   }
 }
 
@@ -308,9 +334,7 @@ __device__ void GDAContext::putmem_nbi_wg(void *dest, const void *source,
     return;
   }
   if (is_thread_zero_in_block()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wg);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].put_nbi(dest, source, nelems, wf_info);
+    submit_rma<true, false>(dest, source, nelems, pe, ThreadScope::wg);
   }
 }
 
@@ -324,9 +348,7 @@ __device__ void GDAContext::getmem_nbi_wg(void *dest, const void *source,
     return;
   }
   if (is_thread_zero_in_block()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wg);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].get_nbi(dest, source, nelems, wf_info);
+    submit_rma<false, false>(dest, source, nelems, pe, ThreadScope::wg);
   }
 }
 
@@ -340,10 +362,7 @@ __device__ void GDAContext::putmem_wave(void *dest, const void *source,
     return;
   }
   if (is_thread_zero_in_wave()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wave);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].put_nbi(dest, source, nelems, wf_info);
-    qps[qp_index].quiet(wf_info);
+    submit_rma<true, true>(dest, source, nelems, pe, ThreadScope::wave);
   }
 }
 
@@ -357,10 +376,7 @@ __device__ void GDAContext::getmem_wave(void *dest, const void *source,
     return;
   }
   if (is_thread_zero_in_wave()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wave);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].get_nbi(dest, source, nelems, wf_info);
-    qps[qp_index].quiet(wf_info);
+    submit_rma<false, true>(dest, source, nelems, pe, ThreadScope::wave);
   }
 }
 
@@ -375,12 +391,13 @@ __device__ void GDAContext::putmem_nbi_wave(void *dest, const void *source,
   }
 
   if (is_thread_zero_in_wave()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wave);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].put_nbi(dest, source, nelems, wf_info);
+    submit_rma<true, false>(dest, source, nelems, pe, ThreadScope::wave);
   }
 }
 
+/**
+ * @brief Submit a wave PUT using the selected DP QP or the one-sided proxy.
+ */
 __device__ void GDAContext::putmem_nbi_wave_dp(void *dest, const void *source,
                                             size_t nelems, int qp_idx, int pe) {
   // int local_pe{-1};
@@ -389,7 +406,12 @@ __device__ void GDAContext::putmem_nbi_wave_dp(void *dest, const void *source,
   //   return;
   // }
   if (is_thread_zero_in_wave()) {
-     qps[qp_idx].put_nbi_dp(get_remote_ptr(dest, pe), source, nelems);
+    if (onesided_proxy_slots_ &&
+        try_proxy_rma(dest, source, nelems, pe, true, false, nullptr, 0, 0, qp_idx)) {
+      return;
+    }
+
+    qps[qp_idx].put_nbi_dp(get_remote_ptr(dest, pe), source, nelems);
   }
 }
 
@@ -403,100 +425,100 @@ __device__ void GDAContext::getmem_nbi_wave(void *dest, const void *source,
     return;
   }
   if (is_thread_zero_in_wave()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wave);
-    int qp_index = get_qp_index(pe, wf_info);
-    qps[qp_index].get_nbi(dest, source, nelems, wf_info);
+    submit_rma<false, false>(dest, source, nelems, pe, ThreadScope::wave);
   }
 }
 
 
 //TODO: copied from IPC, needs review
-__device__ void GDAContext::putmem_signal(void *dest, const void *source,
-    size_t nelems, uint64_t *sig_addr, uint64_t signal, int sig_op, int pe) {
-  ActiveWFInfo wf_info(pe);
-  int qp_index = get_qp_index(pe, wf_info);
-  internal_putmem(dest, source, nelems, pe, qp_index, wf_info);
-  qps[qp_index].quiet(wf_info);
-
+/**
+ * @brief Apply SET or ADD after the data transfer has completed.
+ */
+__device__ void GDAContext::apply_put_signal(
+    uint64_t *sig_addr, uint64_t signal, int sig_op, int pe, int qp_index,
+    ActiveWFInfo &wf_info) {
   switch (sig_op) {
-  case ROCSHMEM_SIGNAL_SET:
-    internal_amo_swap<uint64_t>(static_cast<void*>(sig_addr), signal, pe,
-      qp_index, wf_info);
-    break;
-  case ROCSHMEM_SIGNAL_ADD:
-    internal_amo_add<uint64_t>(static_cast<void*>(sig_addr), signal, pe,
-      qp_index, wf_info);
-    break;
-  default:
-    LOGD_WARN("[%s] Invalid sig_op value (%d)", __func__, sig_op);
-    break;
-  }
-  //TODO: missing quiet_pe?
-}
-
-__device__ void GDAContext::putmem_signal_wg(void *dest, const void *source,
-      size_t nelems, uint64_t *sig_addr, uint64_t signal, int sig_op, int pe) {
-  if (is_thread_zero_in_block()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wg);
-    int qp_index = get_qp_index(pe, wf_info);
-    internal_putmem_wg(dest, source, nelems, pe, qp_index, wf_info);
-    qps[qp_index].quiet(wf_info);
-    switch (sig_op) {
     case ROCSHMEM_SIGNAL_SET:
-      internal_amo_swap<uint64_t>(static_cast<void*>(sig_addr), signal, pe,
-        qp_index, wf_info);
+      internal_amo_swap<uint64_t>(sig_addr, signal, pe, qp_index, wf_info);
       break;
     case ROCSHMEM_SIGNAL_ADD:
-      internal_amo_add<uint64_t>(static_cast<void*>(sig_addr), signal, pe,
-        qp_index, wf_info);
+      internal_amo_add<uint64_t>(sig_addr, signal, pe, qp_index, wf_info);
       break;
     default:
-      LOGD_WARN("[%s] Invalid sig_op value (%d)", __func__, sig_op);
+      LOGD_WARN("Invalid put_signal operation (%d)", sig_op);
       break;
-    }
-    //TODO: missing quiet_pe?
   }
 }
 
-__device__ void GDAContext::putmem_signal_wave(void *dest, const void *source,
-      size_t nelems, uint64_t *sig_addr, uint64_t signal, int sig_op, int pe) {
-  if (is_thread_zero_in_wave()) {
-    ActiveWFInfo wf_info(pe, ThreadScope::wave);
-    int qp_index = get_qp_index(pe, wf_info);
-    internal_putmem_wave(dest, source, nelems, pe, qp_index, wf_info);
-    qps[qp_index].quiet(wf_info);
-    switch (sig_op) {
-    case ROCSHMEM_SIGNAL_SET:
-      internal_amo_swap<uint64_t>(static_cast<void*>(sig_addr), signal, pe,
-        qp_index, wf_info);
-      break;
-    case ROCSHMEM_SIGNAL_ADD:
-      internal_amo_add<uint64_t>(static_cast<void*>(sig_addr), signal, pe,
-        qp_index, wf_info);
-      break;
-    default:
-      LOGD_WARN("[%s] Invalid sig_op value (%d)", __func__, sig_op);
-      break;
-    }
-    //TODO: missing quiet_pe?
+/**
+ * @brief Dispatch PUT with signal while preserving the caller’s thread scope.
+ */
+template <ThreadScope Scope, bool Blocking>
+__device__ void GDAContext::submit_put_signal(
+    void *dest, const void *source, size_t bytes, uint64_t *sig_addr,
+    uint64_t signal, int sig_op, int pe) {
+  if constexpr (Scope == ThreadScope::wg) {
+    if (!is_thread_zero_in_block()) return;
+  } else if constexpr (Scope == ThreadScope::wave) {
+    if (!is_thread_zero_in_wave()) return;
   }
+  if (onesided_proxy_slots_ &&
+      try_proxy_rma(dest, source, bytes, pe, true, Blocking, sig_addr, signal, sig_op)) {
+    return;
+  }
+  ActiveWFInfo wf_info(pe, Scope);
+  const int qp_index = get_qp_index(pe, wf_info);
+  if constexpr (Scope == ThreadScope::wg) {
+    internal_putmem_wg(dest, source, bytes, pe, qp_index, wf_info);
+  } else if constexpr (Scope == ThreadScope::wave) {
+    internal_putmem_wave(dest, source, bytes, pe, qp_index, wf_info);
+  } else {
+    internal_putmem(dest, source, bytes, pe, qp_index, wf_info);
+  }
+  qps[qp_index].quiet(wf_info);
+  apply_put_signal(sig_addr, signal, sig_op, pe, qp_index, wf_info);
 }
 
-__device__ void GDAContext::putmem_signal_nbi(void *dest, const void *source,
-    size_t nelems, uint64_t *sig_addr, uint64_t signal, int sig_op, int pe) {
-  putmem_signal(dest, source, nelems, sig_addr, signal, sig_op, pe); //TODO: optimize
+__device__ void GDAContext::putmem_signal(
+    void *dest, const void *source, size_t bytes, uint64_t *sig_addr,
+    uint64_t signal, int sig_op, int pe) {
+  submit_put_signal<ThreadScope::thread, true>(
+      dest, source, bytes, sig_addr, signal, sig_op, pe);
 }
 
-__device__ void GDAContext::putmem_signal_nbi_wg(void *dest,
-    const void *source, size_t nelems, uint64_t *sig_addr, uint64_t signal,
-    int sig_op, int pe) {
-  putmem_signal_wg(dest, source, nelems, sig_addr, signal, sig_op, pe); //TODO: optimize
+__device__ void GDAContext::putmem_signal_nbi(
+    void *dest, const void *source, size_t bytes, uint64_t *sig_addr,
+    uint64_t signal, int sig_op, int pe) {
+  submit_put_signal<ThreadScope::thread, false>(
+      dest, source, bytes, sig_addr, signal, sig_op, pe);
 }
 
-__device__ void GDAContext::putmem_signal_nbi_wave(void *dest,
-    const void *source, size_t nelems, uint64_t *sig_addr, uint64_t signal,
-    int sig_op, int pe) {
-  putmem_signal_wave(dest, source, nelems, sig_addr, signal, sig_op, pe); //TODO: optimize
+__device__ void GDAContext::putmem_signal_wg(
+    void *dest, const void *source, size_t bytes, uint64_t *sig_addr,
+    uint64_t signal, int sig_op, int pe) {
+  submit_put_signal<ThreadScope::wg, true>(
+      dest, source, bytes, sig_addr, signal, sig_op, pe);
+}
+
+__device__ void GDAContext::putmem_signal_nbi_wg(
+    void *dest, const void *source, size_t bytes, uint64_t *sig_addr,
+    uint64_t signal, int sig_op, int pe) {
+  submit_put_signal<ThreadScope::wg, false>(
+      dest, source, bytes, sig_addr, signal, sig_op, pe);
+}
+
+__device__ void GDAContext::putmem_signal_wave(
+    void *dest, const void *source, size_t bytes, uint64_t *sig_addr,
+    uint64_t signal, int sig_op, int pe) {
+  submit_put_signal<ThreadScope::wave, true>(
+      dest, source, bytes, sig_addr, signal, sig_op, pe);
+}
+
+__device__ void GDAContext::putmem_signal_nbi_wave(
+    void *dest, const void *source, size_t bytes, uint64_t *sig_addr,
+    uint64_t signal, int sig_op, int pe) {
+  submit_put_signal<ThreadScope::wave, false>(
+      dest, source, bytes, sig_addr, signal, sig_op, pe);
 }
 
 __device__ uint64_t GDAContext::signal_fetch(const uint64_t *sig_addr) {

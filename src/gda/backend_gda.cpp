@@ -172,11 +172,16 @@ void GDABackend::init() {
    */
   setup_symm_registration();
 
+  // Contexts capture the inbox and route-table pointers at creation.
+  allocate_onesided_proxy();
   setup_ctxs();
   rte_barrier();
 }
 
 GDABackend::~GDABackend() {
+  // The worker uses the default context until its dispatch has stopped.
+  default_host_ctx.reset();
+  cleanup_onesided_proxy();
   cleanup_ctxs();
 
   /*
@@ -602,7 +607,9 @@ __device__ bool GDABackend::create_ctx([[maybe_unused]] int64_t options, rocshme
 }
 
 __device__ void GDABackend::destroy_ctx(rocshmem_ctx_t *ctx) {
-  ctx_free_list.get()->push_back(static_cast<GDAContext *>(ctx->ctx_opaque));
+  auto *context = static_cast<GDAContext *>(ctx->ctx_opaque);
+  if (onesided_proxy_slots_) context->quiet();
+  ctx_free_list.get()->push_back(context);
 }
 
 void GDABackend::setup_team_world() {

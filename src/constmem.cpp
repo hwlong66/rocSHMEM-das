@@ -72,6 +72,11 @@ void init_constant_memory(void) {
 
   CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(constmem), &constmem_values, sizeof(constmem_t)));
   sync_device_modules();
+#if defined(USE_GDA)
+  if (constmem_values.backend_type == BackendType::GDA_BACKEND) {
+    static_cast<GDABackend *>(backend)->setup_onesided_proxy();
+  }
+#endif
 }
 
 }

@@ -105,6 +105,8 @@ __device__ void GDAContext::amo_add(void *dst, T value, int pe) {
     return;
   }
   
+  if (try_proxy_atomic(dst, pe, proxy::OnesidedProxyAtomic::Add, value, 0, nullptr)) return;
+
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
   auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
@@ -121,6 +123,9 @@ __device__ void GDAContext::amo_add(void *dst, T value, int pe) {
   }
 }
 
+/**
+ * @brief Submit DP ADD using the caller’s QP index for direct submission or completion tracking.
+ */
 template <typename T>
 __device__ void GDAContext::amo_add_dp(void *dst, T value, int qp_idx, int pe) {
   if constexpr (sizeof(T) != 8) { printf("rocshmem::gda:amo_add_dp not implemented for non-64bit types.\n"); abort(); }//TODO:support for non-uint64t
@@ -129,6 +134,12 @@ __device__ void GDAContext::amo_add_dp(void *dst, T value, int qp_idx, int pe) {
   //   ipcImpl_.ipcAMOAdd(reinterpret_cast<T *>(get_local_ptr(dst, local_pe)), value);
   //   return;
   // }
+
+  // The worker selects its own QP and records the issuer’s QP for quiet_dp.
+  if (try_proxy_atomic(dst, pe, proxy::OnesidedProxyAtomic::Add, value, 0, nullptr,
+                       qp_idx)) {
+    return;
+  }
 
   bool need_turn {true};
   uint64_t turns = __ballot(need_turn);
@@ -156,6 +167,19 @@ __device__ T GDAContext::amo_swap(void *dst, T value, int pe) {
   if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
     ret_val = ipcImpl_.ipcAMOSwap(reinterpret_cast<T *>(get_local_ptr(dst, local_pe)), value);
     return ret_val;
+  }
+
+  if constexpr (sizeof(T) == sizeof(uint64_t)) {
+    if (onesided_proxy_slots_) {
+      // Treat floating-point values as bit patterns for remote CAS.
+      uint64_t bits;
+      uint64_t proxy_result;
+      __builtin_memcpy(&bits, &value, sizeof(bits));
+      if (try_proxy_atomic(dst, pe, proxy::OnesidedProxyAtomic::Swap, bits, 0, &proxy_result)) {
+        __builtin_memcpy(&ret_val, &proxy_result, sizeof(ret_val));
+        return ret_val;
+      }
+    }
   }
 
   ActiveWFInfo wf_info(pe);
@@ -194,6 +218,11 @@ __device__ T GDAContext::amo_fetch_and(void *dst, T value, int pe) {
     return ret_val;
   }
   
+  uint64_t proxy_result = 0;
+  if (try_proxy_atomic(dst, pe, proxy::OnesidedProxyAtomic::And, value, 0, &proxy_result)) {
+    return static_cast<T>(proxy_result);
+  }
+
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
   auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
@@ -230,6 +259,11 @@ __device__ T GDAContext::amo_fetch_or(void *dst, T value, int pe) {
   if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
     ret_val = ipcImpl_.ipcAMOFetchOr(reinterpret_cast<T *>(get_local_ptr(dst, local_pe)), value);
     return ret_val;
+  }
+
+  uint64_t proxy_result = 0;
+  if (try_proxy_atomic(dst, pe, proxy::OnesidedProxyAtomic::Or, value, 0, &proxy_result)) {
+    return static_cast<T>(proxy_result);
   }
 
   ActiveWFInfo wf_info(pe);
@@ -270,6 +304,11 @@ __device__ T GDAContext::amo_fetch_xor(void *dst, T value, int pe) {
     return ret_val;
   }
   
+  uint64_t proxy_result = 0;
+  if (try_proxy_atomic(dst, pe, proxy::OnesidedProxyAtomic::Xor, value, 0, &proxy_result)) {
+    return static_cast<T>(proxy_result);
+  }
+
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
   auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
@@ -303,10 +342,12 @@ __device__ void GDAContext::amo_cas(void *dst, T value, T cond, int pe) {
   if constexpr (sizeof(T) != 8) { LOGD_ERROR_ABORT("gda::amo_cas not implemented for non-64bit types"); }//TODO:support for non-uint64t
   int local_pe{-1};
   if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
-    ipcImpl_.ipcAMOCas(reinterpret_cast<T *>(get_local_ptr(dst, local_pe)), value);
+    ipcImpl_.ipcAMOCas(reinterpret_cast<T *>(get_local_ptr(dst, local_pe)), cond, value);
     return;
   }
   
+  if (try_proxy_atomic(dst, pe, proxy::OnesidedProxyAtomic::CompareSwap, value, cond, nullptr)) return;
+
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
   auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
@@ -331,6 +372,11 @@ __device__ T GDAContext::amo_fetch_add(void *dst, T value, int pe) {
   if (ipcImpl_.isIpcAvailable(constmem.my_pe, pe, &local_pe)) {
     ret_val = ipcImpl_.ipcAMOFetchAdd(reinterpret_cast<T *>(get_local_ptr(dst, local_pe)), value);
     return ret_val;
+  }
+
+  uint64_t proxy_result = 0;
+  if (try_proxy_atomic(dst, pe, proxy::OnesidedProxyAtomic::Add, value, 0, &proxy_result)) {
+    return static_cast<T>(proxy_result);
   }
 
   ActiveWFInfo wf_info(pe);
@@ -360,6 +406,11 @@ __device__ T GDAContext::amo_fetch_cas(void *dst, T value, T cond, int pe) {
     return ret_val;
   }
   
+  uint64_t proxy_result = 0;
+  if (try_proxy_atomic(dst, pe, proxy::OnesidedProxyAtomic::CompareSwap, value, cond, &proxy_result)) {
+    return static_cast<T>(proxy_result);
+  }
+
   ActiveWFInfo wf_info(pe);
   int qp_index = get_qp_index(pe, wf_info);
   auto [raddr, rkey] = qps[qp_index].get_raddr_info(dst);
@@ -1447,7 +1498,7 @@ __device__ void GDAContext::get_nbi_wave(T *dest, const T *source, size_t nelems
   __device__ void GDAContext::put_signal_nbi##SUFFIX(T *dest, const T *source, size_t nelems,         \
                                                      uint64_t *sig_addr, uint64_t signal, int sig_op, \
                                                      int pe) {                                        \
-    putmem_signal##SUFFIX(dest, source, nelems * sizeof(T), sig_addr, signal, sig_op, pe);            \
+    putmem_signal_nbi##SUFFIX(dest, source, nelems * sizeof(T), sig_addr, signal, sig_op, pe);            \
   }
 
 GDA_CONTEXT_PUT_SIGNAL_DEF()

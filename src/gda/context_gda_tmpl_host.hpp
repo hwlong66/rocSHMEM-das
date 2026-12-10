@@ -32,51 +32,60 @@ namespace rocshmem {
 
 template <typename T>
 __host__ void GDAHostContext::p(T *dest, T value, int pe) {
+  if (submit_host_proxy_rma(dest, &value, sizeof(T), pe, true, true)) return;
   host_interface->p<T>(dest, value, pe, context_window_info);
 }
 
 template <typename T>
 __host__ T GDAHostContext::g(const T *source, int pe) {
+  T value{};
+  if (submit_host_proxy_rma(&value, source, sizeof(T), pe, false, true)) return value;
   return host_interface->g<T>(source, pe, context_window_info);
 }
 
 template <typename T>
 __host__ void GDAHostContext::put(T *dest, const T *source, size_t nelems, int pe) {
-  host_interface->put<T>(dest, source, nelems, pe, context_window_info);
+  putmem(dest, source, sizeof(T) * nelems, pe);
 }
 
 template <typename T>
 __host__ void GDAHostContext::get(T *dest, const T *source, size_t nelems, int pe) {
-  host_interface->get<T>(dest, source, nelems, pe, context_window_info);
+  getmem(dest, source, sizeof(T) * nelems, pe);
 }
 
 template <typename T>
 __host__ void GDAHostContext::put_nbi(T *dest, const T *source, size_t nelems, int pe) {
-  host_interface->put_nbi<T>(dest, source, nelems, pe, context_window_info);
+  putmem_nbi(dest, source, sizeof(T) * nelems, pe);
 }
 
 template <typename T>
 __host__ void GDAHostContext::get_nbi(T *dest, const T *source, size_t nelems, int pe) {
-  host_interface->get_nbi<T>(dest, source, nelems, pe, context_window_info);
+  getmem_nbi(dest, source, sizeof(T) * nelems, pe);
 }
 
 template <typename T>
 __host__ void GDAHostContext::amo_add(void *dst, T value, int pe) {
+  if (submit_host_proxy_atomic(dst, sizeof(T), static_cast<uint64_t>(value), 0, pe, false, nullptr)) return;
   host_interface->amo_add(dst, value, pe, context_window_info);
 }
 
 template <typename T>
 __host__ void GDAHostContext::amo_cas(void *dst, T value, T cond, int pe) {
+  if (submit_host_proxy_atomic(dst, sizeof(T), static_cast<uint64_t>(value), static_cast<uint64_t>(cond), pe, true, nullptr)) return;
   host_interface->amo_cas(dst, value, cond, pe, context_window_info);
 }
 
 template <typename T>
 __host__ T GDAHostContext::amo_fetch_add(void *dst, T value, int pe) {
+  uint64_t old = 0;
+  if (submit_host_proxy_atomic(dst, sizeof(T), static_cast<uint64_t>(value), 0, pe, false, &old)) return static_cast<T>(old);
   return host_interface->amo_fetch_add(dst, value, pe, context_window_info);
 }
 
 template <typename T>
 __host__ T GDAHostContext::amo_fetch_cas(void *dst, T value, T cond, int pe) {
+  uint64_t old = 0;
+  if (submit_host_proxy_atomic(dst, sizeof(T), static_cast<uint64_t>(value), static_cast<uint64_t>(cond), pe, true, &old)) return static_cast<T>(old);
   return host_interface->amo_fetch_cas(dst, value, cond, pe, context_window_info);
 }
 

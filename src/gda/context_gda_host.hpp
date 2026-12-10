@@ -25,9 +25,13 @@
 #ifndef LIBRARY_SRC_GDA_CONTEXT_HOST_HPP_
 #define LIBRARY_SRC_GDA_CONTEXT_HOST_HPP_
 
+#include <mutex>
+
 #include "context.hpp"
 
 namespace rocshmem {
+
+class GDABackend;
 
 class GDAHostContext : public Context {
  public:
@@ -194,6 +198,21 @@ class GDAHostContext : public Context {
 
   template <typename T>
   __host__ int test(T *ivars, int cmp, T val);
+
+ private:
+  bool use_host_proxy(int pe) const;
+  void ensure_host_proxy_resources();
+  void quiet_host_proxy();
+  bool submit_host_proxy_rma(void *dest, const void *source, size_t bytes,
+                             int pe, bool put, bool blocking);
+  bool submit_host_proxy_atomic(void *dest, size_t bytes, uint64_t value,
+                                uint64_t compare, int pe, bool cas,
+                                uint64_t *result);
+
+  const GDABackend *host_proxy_backend_{nullptr};
+  std::mutex host_proxy_mutex_;
+  hipStream_t host_proxy_stream_{nullptr};
+  void *host_proxy_staging_buffer_{nullptr};  // GPU staging buffer for host PXN requests.
 
  public:
   /* Shared pointer to the backend's host interface */

@@ -85,6 +85,10 @@ struct NicDevice {
 
 class GDABackend : public Backend {
  private:
+  friend void init_constant_memory();
+  void allocate_onesided_proxy();
+  void cleanup_onesided_proxy();
+  proxy::OnesidedProxyWorker *onesided_proxy_worker_{nullptr};
   typedef struct dest_info {
     int lid;
 #if defined(GDA_SHCA)
@@ -228,6 +232,8 @@ class GDABackend : public Backend {
 
  public:
   GDAProvider get_gda_provider() const { return gda_provider; }
+  const std::vector<int> &onesided_host_routes() const { return onesided_host_routes_; }
+
   bool world_proxy_sync_available() const {
     return proxy_routing_state_.world_sync_available;
   }
@@ -497,6 +503,10 @@ class GDABackend : public Backend {
   /**
    * @brief Allocation and initialization of backend contexts.
    */
+  proxy::OnesidedProxySlot *onesided_proxy_slots_{nullptr};  // Proxy inboxes in the GPU symmetric heap.
+  int *onesided_device_routes_{nullptr};  // GPU table mapping target PE to sender PE.
+  std::vector<int> onesided_host_routes_;  // CPU copy for host API dispatch.
+  void setup_onesided_proxy();
   void setup_ctxs();
   void cleanup_ctxs();
   void setup_host_ctx();

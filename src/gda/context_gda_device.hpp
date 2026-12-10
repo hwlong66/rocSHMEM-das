@@ -36,12 +36,18 @@ namespace rocshmem {
 class QueuePair;
 namespace proxy {
 struct WorldAlltoallPlan;
+struct OnesidedProxySlot;
+enum class OnesidedProxyAtomic : uint8_t { None, Add, CompareSwap, Swap, And, Or, Xor };
+struct OnesidedProxyControl;
+struct OnesidedProxyWorker;
 struct ProxyTransferTask;
 enum class ProxyTransferPhase;
 }
 
 class GDAContext : public Context {
  public:
+  __device__ void run_onesided_proxy(proxy::OnesidedProxySlot *slots,
+      proxy::OnesidedProxyControl *control, int world_size);
 
 #if defined(USE_DAS)
   // DAS implementations called by the original collective entry points.
@@ -714,6 +720,35 @@ class GDAContext : public Context {
   __device__ void internal_ring_allreduce_wave(T *dst, const T *src, int nelems,
       GDATeam *team_obj, int n_seg, int seg_size, int chunk_size,
       ActiveWFInfo &wf_info);
+
+  proxy::OnesidedProxySlot *onesided_proxy_slots_{nullptr};  // Proxy inboxes in the GPU symmetric heap.
+
+  int *onesided_device_routes_{nullptr};  // GPU table mapping target PE to sender PE.
+
+  __device__ int get_onesided_proxy_agent(int pe);
+  __device__ proxy::OnesidedProxySlot *get_onesided_proxy_inbox(int agent);
+
+  __device__ __attribute__((noinline)) bool try_proxy_rma(
+      void *dest, const void *source, size_t bytes, int pe, bool is_put, bool blocking,
+      uint64_t *sig_addr = nullptr, uint64_t signal = 0, int sig_op = 0,
+      int dp_qp = -1);
+
+  __device__ __attribute__((noinline)) bool try_proxy_atomic(void *dest, int pe,
+      proxy::OnesidedProxyAtomic op, uint64_t value, uint64_t compare, uint64_t *result,
+      int dp_qp = -1);
+
+  __device__ void apply_put_signal(uint64_t *sig_addr, uint64_t signal, int sig_op,
+      int pe, int qp_index, ActiveWFInfo &wf_info);
+
+  template <ThreadScope Scope, bool Blocking>
+  __device__ void submit_put_signal(void *dest, const void *source, size_t bytes,
+      uint64_t *sig_addr, uint64_t signal, int sig_op, int pe);
+
+  __device__ __attribute__((noinline)) void quiet_onesided_proxy(int target = -1, int dp_qp = -1);
+
+  template <bool IsPut, bool Blocking>
+  __device__ void submit_rma(void *dest, const void *source,
+      size_t nelems, int pe, ThreadScope scope = ThreadScope::thread);
 
   __device__ void internal_putmem(void *dest, const void *source,
       size_t nelems, int pe, int qp_index, ActiveWFInfo &wf_info);

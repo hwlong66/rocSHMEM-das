@@ -1,6 +1,6 @@
-# GDA PXN 集合通信
+# GDA PXN 通信
 
-本目录为 GDA 集合通信提供 NIC 候选管理、路由规划、同步协议和数据传输辅助。
+本目录为 GDA 提供 PXN 的 NIC 候选管理、路由规划，以及集合与单边的数据传输辅助。
 集合算法位于 [`../collectives/`](../collectives/)。PXN 由 GPU PE 代为传输数据，
 不引入 CPU 代理推进线程。
 
@@ -19,7 +19,7 @@ PXN 复用 GDA 已建立的 GPU–NIC 映射，不重新选择网卡。
 
 | 环境变量 | 默认值 | 含义 |
 | --- | --- | --- |
-| `ROCSHMEM_DISABLE_PXN` | `1` | `0` 启用 PXN；`1` 使用非 PXN 集合通信路径。 |
+| `ROCSHMEM_DISABLE_PXN` | `1` | `0` 启用集合和已接入的单边 PXN 路径；`1` 禁用 PXN。 |
 | `ROCSHMEM_NET_PLANE` | 未设置 | 使用 `,` 分隔同一平面的 NIC 名称，使用 `\|` 分隔不同平面。 |
 | `ROCSHMEM_PXN_ROUTE_POLICY` | `auto` | `auto` 优先使用合法的实际数据端点；`proxy` 按 NIC 和代理 PE 轮询。 |
 
@@ -85,9 +85,12 @@ PXN 复用 GDA 已建立的 GPU–NIC 映射，不重新选择网卡。
 | [`network_plane.hpp`](network_plane.hpp) | 解析、规范化通信平面，判断 Host 侧 NIC 兼容性。 |
 | [`layout_host.hpp`](layout_host.hpp) | 构建和校验 WORLD/部分 team 的固定代理布局及路由状态。 |
 | [`route_device.hpp`](route_device.hpp) | 检查设备侧路由能力，构建数据路由计划。 |
-| [`entry_device.hpp`](entry_device.hpp) | 统一 PXN 尝试入口和失败后的回退限制。 |
-| [`sync_device.hpp`](sync_device.hpp) | 域内汇聚、跨域代理同步、域内释放及线程作用域适配。 |
-| [`transfer_device.hpp`](transfer_device.hpp) | 执行数据传输任务和任务批次同步。 |
+| [`onesided/device.hpp`](onesided/device.hpp) | 初始化单边路由表，发布和执行代理请求，等待完成。 |
+| [`onesided/host.hpp`](onesided/host.hpp) | 管理单边信箱、路由表和独立 HSA 队列的生命周期。 |
+| [`collectives/plan_device.hpp`](collectives/plan_device.hpp) | 构建集合代理计划。 |
+| [`collectives/entry_device.hpp`](collectives/entry_device.hpp) | 统一 PXN 尝试入口和失败后的回退限制。 |
+| [`collectives/sync_device.hpp`](collectives/sync_device.hpp) | 域内汇聚、跨域代理同步、域内释放及线程作用域适配。 |
+| [`collectives/transfer_device.hpp`](collectives/transfer_device.hpp) | 执行数据传输任务和任务批次同步。 |
 
 集合入口直接定义在对应集合文件中；路由和传输辅助由本目录提供。
 `_das` 标识 `USE_DAS` 下的集合入口，`_pxn` 和 `_nopxn` 标识模式专属实现。
@@ -184,7 +187,47 @@ WORLD 对齐布局可用于相应快路径，部分 team 则须满足成员范�
   不能仅凭 NIC 名称推断 QP 归属。
 - 对齐快路径依赖连续 IPC domain 布局和有效同步端点，存在候选不等于算法一定可用。
 - PXN 失败后的普通路径仅限支持的域内处理，不回退到不受限制的跨域传输。
-- 本目录实现协作式集合协议，不提供独立的单边代理请求推进。
+
+## 单边通信 PXN
+
+- **入口与选路** — 设备端 thread、wave、WG 的阻塞和 `_nbi` PUT/GET 共用 GDA 提交入口。域内 IPC 先处理，
+  跨域请求以实际目标 PE 为固定网络端点，根据相同的 NIC 平面和策略选择发起 PE
+  或同 IPC domain 的发送代理。具有完整单 NIC 映射且至少有一个多 PE IPC domain
+  的跨域布局才分配单边代理资源。`proxy` 策略按固定目标轮转候选，保持同一发起 PE
+  到目标 PE 的路由稳定。
+
+- **信箱与分块** — 代理在独立 HSA 队列上使用自身 GDA QP 向实际目标发 RDMA。发起 PE 通过 IPC
+  访问代理已注册的对称堆信箱。PUT 先将源数据写到信箱，GET 在 RDMA 完成后从信箱
+  复制到调用方缓冲区。超过单槽容量的操作分块执行，调用返回时所有分块都已完成。
+  需要代理时，远端操作数须位于对称堆。代理退出时的 INFO 日志记录已完成的请求块数。
+
+- **非阻塞与完成** — `_nbi` 代理路径按发起 PE 和代理 PE 复用现有单槽。一次操作可以将最后一个分块留在
+  代理上执行，前面的分块在提交时完成。槽位已占用时，后续提交先处理旧请求的完成和
+  GET 数据交付，再复用槽位。发起 context 的 `quiet()` 与按 PE quiet 收尾本 context 的
+  代理请求。代理资源启用时，`fence()` 等待相应代理和直连 QP 完成，以处理两条路径的排序。
+
+- **PUT+Signal** — 设备端阻塞和 `_nbi` 的 `put_signal` 共用单边请求槽和代理 worker。只有最后一个
+  分块携带信号描述符。代理等待该分块的 RDMA Write 完成后执行 SET 或 ADD，再等待
+  信号操作完成并通知发起 context。代理路径的数据目的地址和信号地址均位于对称堆。
+
+- **设备端 AMO** — 设备端 64 位 `atomic_add` 和 `atomic_fetch_add` 共用发送侧代理请求。代理在实际目标
+  PE 的对称堆地址上执行原子 ADD。`atomic_fetch_add` 等待完成并取回旧值，
+  `atomic_add` 可由后续的 context 同步收尾。SET/SWAP、CAS 和 AND/OR/XOR 共用
+  同一代理提交及完成槽。交换和位运算需要的 CAS 重试在代理上执行，64 位浮点交换保留
+  操作数和旧值的位表示。
+
+- **主机侧接口** — 主机端普通 PUT/GET、标量 p/g 和 64 位 ADD/CAS 复用单边路由与设备代理。合法直连和域内
+  路径保留 HostInterface 的 MPI 实现。需要代理时，主机 context 在自己的 HIP 流提交设备
+  操作，并通过暂存区支持主机或设备端的本地缓冲区。阻塞调用和有返回值的 AMO 等待流完成。
+  `quiet()`、`fence()` 和 barrier 同时收尾该 context 的代理流。已有 stream PUT/GET 和
+  PUT+Signal 继续通过原来的设备 kernel 入口执行。
+
+- **DP 接口** — 设备端 DP wave PUT NBI 和 DP atomic ADD 复用同一代理信箱。直连保留调用方指定的 QP。
+  代理路径由代理选择自己的 GDA QP，并用调用方的 QP 编号标记待完成的请求。
+  `quiet_dp(qp_idx)` 收尾默认 context 中该 QP 的代理请求及原有直连操作。
+
+- **支持范围** — 代理只支持实际目标 PE 对称堆内的远端地址。对称堆外已注册地址和接收侧代理暂未接入。
+  需要代理的主机 AMO 沿用设备路径的 64 位限制。
 
 ## 规划缓存与容量
 
