@@ -66,6 +66,7 @@ target_sources(
     backend_bc_buffer_register_gtest.cpp
     anvil_engine_map_gtest.cpp
     sdma_agreement_gtest.cpp
+    constmem_init_gtest.cpp
     proxy_layout_host_test.cpp
     proxy_route_device_test.cpp
 )
@@ -174,6 +175,8 @@ target_link_libraries(
     gtest
     gtest_main
 )
+
+include(${CMAKE_CURRENT_SOURCE_DIR}/CMakeConstmemMock.cmake)
 
 ###############################################################################
 # CTEST INTEGRATION (replaces driver.sh with native CTest tests)

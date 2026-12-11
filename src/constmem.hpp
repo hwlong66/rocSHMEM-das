@@ -31,8 +31,11 @@
 #include "gda/gda_enums.hpp"
 #include "constants.hpp"
 #include "rocshmem/rocshmem_common.hpp"
+#include "log.hpp"
 
 namespace rocshmem {
+
+class Backend;
 
 struct constmem_t {
   BackendType backend_type;
@@ -74,9 +77,13 @@ struct constmem_t {
    * This ID is not a node-local IB device index. Valid only when the mapping is enabled.
    */
   int world_proxy_pe_nic_name_ids[ROCSHMEM_PROXY_MAX_PES];
+  Backend *backend_proxy;
+  logd_constants logd;
 } __attribute__ ((aligned (16)));
 
 extern __constant__ constmem_t constmem;
+
+__device__ inline int logd_pe_number() { return constmem.logd.pe_number; }
 void init_constant_memory(void);
 
 }  // namespace rocshmem
