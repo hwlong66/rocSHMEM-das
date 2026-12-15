@@ -37,8 +37,8 @@ template <typename T1, ROCSHMEM_OP T2>
 class TeamReduceScatterTester : public Tester {
  public:
   explicit TeamReduceScatterTester(
-      TesterArguments args, std::function<void(T1 &, T1 &)> f1,
-      std::function<std::pair<bool, std::string>(const T1 &, const T1 &)> f2);
+      TesterArguments args, std::function<void(T1&, T1&)> f1,
+      std::function<std::pair<bool, std::string>(const T1&, const T1&)> f2);
   virtual ~TeamReduceScatterTester();
 
  protected:
@@ -46,8 +46,7 @@ class TeamReduceScatterTester : public Tester {
 
   virtual void preLaunchKernel() override;
 
-  virtual void launchKernel(dim3 gridSize, dim3 blockSize, int loop,
-                            uint64_t size) override;
+  virtual void launchKernel(dim3 gridSize, dim3 blockSize, int loop, uint64_t size) override;
 
   virtual void postLaunchKernel() override;
 
@@ -58,13 +57,12 @@ class TeamReduceScatterTester : public Tester {
   rocshmem_team_t *team_reduce_scatter_world_dups;
 
  private:
-  int my_pe = 0;
-  int n_pes = 0;
+  int my_pe     = 0;
+  int n_pes     = 0;
   int num_teams = 0;
 
-  std::function<void(T1 &, T1 &)> init_buf;
-  std::function<std::pair<bool, std::string>(const T1 &, const T1 &)>
-      verify_buf;
+  std::function<void(T1&, T1&)> init_buf;
+  std::function<std::pair<bool, std::string>(const T1&, const T1&)> verify_buf;
 };
 
 #include "team_reduce_scatter_tester.cpp"

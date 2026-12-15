@@ -44,21 +44,21 @@ struct constmem_t {
   int my_pe;
   int num_pes;
   int ipc_first_pe;
-  int ipc_stride;    // 0 = pattern invalid (use fallback linear scan)
+  int ipc_stride;  // 0 = pattern invalid (use fallback linear scan)
   int ipc_shm_size;
   uint32_t lds_stage_tile_bytes;
   size_t lds_stage_put_threshold;  // put transfers smaller than this skip the LDS-staged path
   size_t lds_stage_get_threshold;  // get transfers smaller than this skip the LDS-staged path
-  size_t ipc_sdma_threshold;  // SDMA_THRESHOLD_DISABLED = SDMA disabled
-  uintptr_t heap_base;  // Local symmetric heap base
-  size_t heap_size;     // Local symmetric heap size in bytes
+  size_t ipc_sdma_threshold;       // SDMA_THRESHOLD_DISABLED = SDMA disabled
+  uintptr_t heap_base;             // Local symmetric heap base
+  size_t heap_size;                // Local symmetric heap size in bytes
 
   /*
    * An IPC domain contains node-local PEs with direct IPC connectivity.
    * A physical node may contain multiple IPC domains.
    */
   bool proxy_route_round_robin;  // Skip actual-owner preference for PXN data routes.
-  bool pxn_enabled;  // Enforce configured NIC compatibility when DISABLE_PXN=0.
+  bool pxn_enabled;              // Enforce configured NIC compatibility when DISABLE_PXN=0.
   bool proxy_network_planes_enabled;
   uint8_t inline_threshold;  // Effective RDMA WRITE inline limit in bytes.
   // [NIC-name ID] -> canonical plane ID; -1 excludes an unlisted NIC.
@@ -71,19 +71,21 @@ struct constmem_t {
   int world_proxy_sync_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS];  // Selected sync proxies, in domain order.
   int world_proxy_ipc_domain_first_pes[ROCSHMEM_PROXY_MAX_IPC_DOMAINS];
   bool world_proxy_nic_layout_available;  // WORLD PE-to-NIC-name mapping is available.
-  int world_proxy_nic_name_count;  // Number of distinct NIC names in that mapping.
+  int world_proxy_nic_name_count;         // Number of distinct NIC names in that mapping.
   /*
    * [world PE] -> NIC-name ID, shared across nodes and assigned by sorted name.
    * This ID is not a node-local IB device index. Valid only when the mapping is enabled.
    */
   int world_proxy_pe_nic_name_ids[ROCSHMEM_PROXY_MAX_PES];
-  Backend *backend_proxy;
+  Backend* backend_proxy;
   logd_constants logd;
-} __attribute__ ((aligned (16)));
+} __attribute__((aligned(16)));
 
 extern __constant__ constmem_t constmem;
 
-__device__ inline int logd_pe_number() { return constmem.logd.pe_number; }
+__device__ inline int logd_pe_number() {
+  return constmem.logd.pe_number;
+}
 void init_constant_memory(void);
 
 }  // namespace rocshmem

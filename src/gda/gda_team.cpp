@@ -33,48 +33,42 @@
 
 namespace rocshmem {
 
-GDATeam::GDATeam(Backend *backend, const TeamInfo& team_info_parent,
-                 const TeamInfo& team_info_world, int num_pes, int my_pe,
-                 MPI_Comm mpi_comm, int pool_index)
-    : Team(backend, team_info_parent, team_info_world, num_pes, my_pe,
-           mpi_comm) {
-  type = BackendType::GDA_BACKEND;
-  const GDABackend *b = static_cast<const GDABackend *>(backend);
+GDATeam::GDATeam(Backend* backend, const TeamInfo& team_info_parent,
+                 const TeamInfo& team_info_world, int num_pes, int my_pe, MPI_Comm mpi_comm,
+                 int pool_index)
+    : Team(backend, team_info_parent, team_info_world, num_pes, my_pe, mpi_comm) {
+  type                = BackendType::GDA_BACKEND;
+  const GDABackend* b = static_cast<const GDABackend*>(backend);
 
   pool_index_ = pool_index;
 
-  barrier_pSync = &(b->barrier_pSync_pool[pool_index * ROCSHMEM_BARRIER_SYNC_SIZE]);
-  reduce_pSync = &(b->reduce_pSync_pool[pool_index * ROCSHMEM_REDUCE_SYNC_SIZE]);
-  bcast_pSync = &(b->bcast_pSync_pool[pool_index * ROCSHMEM_BCAST_SYNC_SIZE]);
+  barrier_pSync  = &(b->barrier_pSync_pool[pool_index * ROCSHMEM_BARRIER_SYNC_SIZE]);
+  reduce_pSync   = &(b->reduce_pSync_pool[pool_index * ROCSHMEM_REDUCE_SYNC_SIZE]);
+  bcast_pSync    = &(b->bcast_pSync_pool[pool_index * ROCSHMEM_BCAST_SYNC_SIZE]);
   alltoall_pSync = &(b->alltoall_pSync_pool[pool_index * ROCSHMEM_ALLTOALL_SYNC_SIZE]);
 
-  CHECK_HIP(hipMemset(barrier_pSync, 0,
-                      sizeof(long) * ROCSHMEM_BARRIER_SYNC_SIZE));
-  CHECK_HIP(hipMemset(reduce_pSync, 0,
-                      sizeof(long) * ROCSHMEM_REDUCE_SYNC_SIZE));
-  CHECK_HIP(hipMemset(bcast_pSync, 0,
-                      sizeof(long) * ROCSHMEM_BCAST_SYNC_SIZE));
+  CHECK_HIP(hipMemset(barrier_pSync, 0, sizeof(long) * ROCSHMEM_BARRIER_SYNC_SIZE));
+  CHECK_HIP(hipMemset(reduce_pSync, 0, sizeof(long) * ROCSHMEM_REDUCE_SYNC_SIZE));
+  CHECK_HIP(hipMemset(bcast_pSync, 0, sizeof(long) * ROCSHMEM_BCAST_SYNC_SIZE));
 #if defined(USE_DAS)
   bcast_ready = b->bcast_ready_pool + static_cast<size_t>(pool_index) * ROCSHMEM_BARRIER_SYNC_SIZE;
   // Reused team slots start with no published segments and epoch one.
   CHECK_HIP(hipMemset(bcast_ready, 0, sizeof(long) * ROCSHMEM_BARRIER_SYNC_SIZE));
   const size_t fcollect_bank_offset =
       static_cast<size_t>(pool_index) * 2 * ROCSHMEM_BARRIER_SYNC_SIZE;
-  CHECK_HIP(hipMalloc(reinterpret_cast<void **>(&fcollect_progress), sizeof(FcollectProgress)));
+  CHECK_HIP(hipMalloc(reinterpret_cast<void**>(&fcollect_progress), sizeof(FcollectProgress)));
   CHECK_HIP(hipMemset(&fcollect_progress->send_credits, 0, sizeof(FcollectSendCredits)));
-  fcollect_ready = b->fcollect_ready_pool + fcollect_bank_offset;
-  fcollect_pSync = b->fcollect_pSync_pool + fcollect_bank_offset;
+  fcollect_ready   = b->fcollect_ready_pool + fcollect_bank_offset;
+  fcollect_pSync   = b->fcollect_pSync_pool + fcollect_bank_offset;
   fcollect_control = b->fcollect_control_pool + static_cast<size_t>(pool_index) * 8;
   // A recycled team slot must not retain ready counts or admission decisions.
-  CHECK_HIP(hipMemset(fcollect_ready, 0,
-                      sizeof(long) * 2 * ROCSHMEM_BARRIER_SYNC_SIZE));
-  CHECK_HIP(hipMemset(fcollect_pSync, 0,
-                      sizeof(long) * 2 * ROCSHMEM_BARRIER_SYNC_SIZE));
+  CHECK_HIP(hipMemset(fcollect_ready, 0, sizeof(long) * 2 * ROCSHMEM_BARRIER_SYNC_SIZE));
+  CHECK_HIP(hipMemset(fcollect_pSync, 0, sizeof(long) * 2 * ROCSHMEM_BARRIER_SYNC_SIZE));
   CHECK_HIP(hipMemset(fcollect_control, 0, sizeof(long) * 8));
 #endif
-  CHECK_HIP(hipMemset(alltoall_pSync, 0,
-                      sizeof(long) * ROCSHMEM_ALLTOALL_SYNC_SIZE));
-  pWrk = reinterpret_cast<char *>(b->pWrk_pool) + ROCSHMEM_REDUCE_MIN_WRKDATA_SIZE * sizeof(double) * pool_index;
+  CHECK_HIP(hipMemset(alltoall_pSync, 0, sizeof(long) * ROCSHMEM_ALLTOALL_SYNC_SIZE));
+  pWrk = reinterpret_cast<char*>(b->pWrk_pool) +
+         ROCSHMEM_REDUCE_MIN_WRKDATA_SIZE * sizeof(double) * pool_index;
 
   // Zero pSync arrays to prevent stale values from a recycled pool index.
   // These point into device-allocated pools, so zeroing must go through
@@ -88,7 +82,8 @@ GDATeam::GDATeam(Backend *backend, const TeamInfo& team_info_parent,
 
 GDATeam::~GDATeam() {
 #if defined(USE_DAS)
-  if (fcollect_progress) CHECK_HIP(hipFree(fcollect_progress));
+  if (fcollect_progress)
+    CHECK_HIP(hipFree(fcollect_progress));
 #endif
 }
 

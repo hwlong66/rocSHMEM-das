@@ -62,7 +62,7 @@ inline const unsigned MAX_WG_SIZE{1024};
  *
  * @note Wavefront size on most systems is either 32 or 64.
  */
-#if ROCSHMEM_ARCH_HYGON || defined(__gfx942__) || defined (__gfx950__)
+#if ROCSHMEM_ARCH_HYGON || defined(__gfx942__) || defined(__gfx950__)
 inline const int WF_SIZE{64};
 #else
 inline const int WF_SIZE{32};
@@ -71,14 +71,13 @@ inline const int WF_SIZE{32};
 /**
  * @brief Sentinel value for ipc_sdma_threshold indicating SDMA is disabled.
  */
-inline constexpr size_t SDMA_THRESHOLD_DISABLED =
-    std::numeric_limits<size_t>::max();
+inline constexpr size_t SDMA_THRESHOLD_DISABLED = std::numeric_limits<size_t>::max();
 
 // Storage limits for proxy metadata; synchronization has separate pSync limits.
-constexpr int ROCSHMEM_PROXY_MAX_PES = 256;
-constexpr int ROCSHMEM_PROXY_MAX_IPC_DOMAINS = 256;
-constexpr int ROCSHMEM_PROXY_MAX_NIC_NAMES = 256;
-constexpr int ROCSHMEM_PROXY_PLAN_CAPACITY = 256;  // Total endpoint entries in a WG plan.
+constexpr int ROCSHMEM_PROXY_MAX_PES               = 256;
+constexpr int ROCSHMEM_PROXY_MAX_IPC_DOMAINS       = 256;
+constexpr int ROCSHMEM_PROXY_MAX_NIC_NAMES         = 256;
+constexpr int ROCSHMEM_PROXY_PLAN_CAPACITY         = 256;  // Total endpoint entries in a WG plan.
 constexpr int ROCSHMEM_PROXY_DOMAIN_CACHE_CAPACITY = 256;  // Domain-by-NIC count entries.
 constexpr int ROCSHMEM_PROXY_NIC_MASK_BITS = 64;  // Bit width of the uint64_t NIC-pair cache.
 

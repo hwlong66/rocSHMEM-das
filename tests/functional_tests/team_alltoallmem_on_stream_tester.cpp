@@ -35,8 +35,7 @@
 /******************************************************************************
  * HOST TESTER CLASS METHODS
  *****************************************************************************/
-TeamAlltoallmemOnStreamTester::TeamAlltoallmemOnStreamTester(TesterArguments args)
-    : Tester(args) {
+TeamAlltoallmemOnStreamTester::TeamAlltoallmemOnStreamTester(TesterArguments args) : Tester(args) {
   my_pe = rocshmem_team_my_pe(ROCSHMEM_TEAM_WORLD);
   n_pes = rocshmem_team_n_pes(ROCSHMEM_TEAM_WORLD);
 
@@ -52,8 +51,8 @@ TeamAlltoallmemOnStreamTester::TeamAlltoallmemOnStreamTester(TesterArguments arg
   size_t total_bytes = num_bytes_wg * static_cast<size_t>(num_teams);
   buf_size = total_bytes;
 
-  source_buf = static_cast<char *>(alloc_test_buffer(buf_size, args.local_buf_type));
-  dest_buf = static_cast<char *>(alloc_test_buffer(buf_size));
+  source_buf = static_cast<char*>(alloc_test_buffer(buf_size, args.local_buf_type));
+  dest_buf   = static_cast<char*>(alloc_test_buffer(buf_size));
 
   team_world_dup.resize(num_teams);
 
@@ -98,24 +97,26 @@ void TeamAlltoallmemOnStreamTester::postLaunchKernel() {
   }
 
   // Get elapsed time for each work group from HIP events
-  for (uint32_t wg_id = 0; wg_id < static_cast<uint32_t>(num_teams) && wg_id < static_cast<uint32_t>(num_timers); wg_id++) {
+  for (uint32_t wg_id = 0;
+       wg_id < static_cast<uint32_t>(num_teams) && wg_id < static_cast<uint32_t>(num_timers);
+       wg_id++) {
     float elapsed_time_ms = 0.0f;
-    CHECK_HIP(hipEventElapsedTime(&elapsed_time_ms, start_events_timed[wg_id],
-                                  stop_events_timed[wg_id]));
+    CHECK_HIP(
+        hipEventElapsedTime(&elapsed_time_ms, start_events_timed[wg_id], stop_events_timed[wg_id]));
 
     // Convert milliseconds to GPU cycles
     // wall_clk_rate is in kHz, so: cycles = ms * wall_clk_rate
-    long long int elapsed_cycles = static_cast<long long int>(
-        elapsed_time_ms * static_cast<float>(wall_clk_rate));
+    long long int elapsed_cycles =
+        static_cast<long long int>(elapsed_time_ms * static_cast<float>(wall_clk_rate));
 
     start_time[wg_id] = 0;
-    end_time[wg_id] = elapsed_cycles;
+    end_time[wg_id]   = elapsed_cycles;
   }
 
   // Fill remaining timers with zero if num_timers > num_teams
   for (uint32_t i = num_teams; i < static_cast<uint32_t>(num_timers); i++) {
     start_time[i] = 0;
-    end_time[i] = 0;
+    end_time[i]   = 0;
   }
 
   for (int team_i = 0; team_i < num_teams; team_i++) {
@@ -148,8 +149,7 @@ void TeamAlltoallmemOnStreamTester::resetBuffers(size_t size) {
 }
 
 void TeamAlltoallmemOnStreamTester::launchKernel([[maybe_unused]] dim3 gridSize,
-                                                 [[maybe_unused]] dim3 blockSize,
-                                                 int loop,
+                                                 [[maybe_unused]] dim3 blockSize, int loop,
                                                  size_t size) {
   // Execute warmup iterations (skip)
   for (int i = 0; i < args.skip; i++) {
