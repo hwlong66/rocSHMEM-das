@@ -49,3 +49,7 @@ endif()
 if(GDA_XSC)
 add_subdirectory(xsc)
 endif()
+
+if(GDA_MLX5 AND GDA_SHCA AND NOT SHCA_GENERAL_DRIVER)
+  add_subdirectory(verbs_adapter)
+endif()

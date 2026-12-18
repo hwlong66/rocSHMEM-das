@@ -76,7 +76,7 @@ option(GDA_BNXT "Build for Broadcom RDMA provider" OFF)
 option(GDA_MLX5 "Build for Mellanox MLX5 RDMA provider" OFF)
 option(GDA_SHCA "Build for Dawning SHCA RDMA provider" OFF)
 option(GDA_XSC "Build for Yunsilicon XSC (xscale/MS200s) RDMA provider" OFF)
-option(U16_LID  "Build for NIC QP u16 lid" ON)
+option(SHCA_GENERAL_DRIVER "Build for the SHCA general driver with standard verbs ABI" OFF)
 
 set(USE_EXTERNAL_MPI AUTO CACHE STRING "Link with an external MPI (required if used MPI is ABI incompatible with Open MPI v5)")
 set_property(CACHE USE_EXTERNAL_MPI PROPERTY STRINGS AUTO ON OFF)

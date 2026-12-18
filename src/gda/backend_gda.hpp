@@ -73,10 +73,10 @@ inline constexpr const char *GDA_XSC_DEVICE_NAME_PREFIX = "xscale";
 class GDABackend : public Backend {
  private:
   typedef struct dest_info {
-#if defined(U16_LID)
-    int lid;
-#else
+#if defined(GDA_SHCA) && !defined(SHCA_GENERAL_DRIVER)
     u17 lid;
+#else
+    int lid;
 #endif
     int qpn;
     int psn;

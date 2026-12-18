@@ -25,6 +25,8 @@
 #ifndef LIBRARY_SRC_GDA_DEBUG_GDA_HPP_
 #define LIBRARY_SRC_GDA_DEBUG_GDA_HPP_
 
+#include "ibv_wrapper.hpp"
+
 static void dump_ibv_context(struct ibv_context *x);
 static void dump_ibv_device(struct ibv_device *x);
 static void dump_ibv_pd(struct ibv_pd *x);
@@ -37,6 +39,7 @@ static void dump_shcadv_qp(struct shca_dv_qp *qp_dv, int conn_num);
 static void dump_shcadv_cq(struct shca_dv_cq *cq_dv, int conn_num);
 #endif
 static void dump_ibv_context(struct ibv_context* x) {
+  const auto info = rocshmem::ibv.context_info(x);
   /*
    * struct ibv_context {
    *   struct ibv_device      *device;
@@ -57,7 +60,7 @@ static void dump_ibv_context(struct ibv_context* x) {
          "  (int)                async_fd            = %d\n"
          "  (int)                num_comp_vectors    = %d\n"
          "  (void*)              abi_compat          = %p\n",
-         x->device, x->cmd_fd, x->async_fd, x->num_comp_vectors, x->abi_compat);
+         info.device, info.cmd_fd, info.async_fd, info.num_comp_vectors, info.abi_compat);
 };
 
 static void dump_ibv_device(struct ibv_device* x) {
@@ -128,7 +131,7 @@ static void dump_ibv_port_attr(struct ibv_port_attr* x) {
    *   uint16_t                port_cap_flags2;
    * };
    */
-#if defined(GDA_SHCA)
+#if defined(GDA_SHCA) && !defined(SHCA_GENERAL_DRIVER)
   DPRINTF("\n"
          "===============================================\n"
          "               IBV_PORT_ATTR\n"
@@ -156,7 +159,7 @@ static void dump_ibv_port_attr(struct ibv_port_attr* x) {
          "  (uint8_t)             flags           = 0x%x\n"
          "  (uint16_t)            port_cap_flags2 = 0x%x\n",
          x->state, x->max_mtu, x->active_mtu, x->gid_tbl_len, x->port_cap_flags, x->max_msg_sz,
-         x->bad_pkey_cntr, x->qkey_viol_cntr, x->pkey_tbl_len, u17_to_32(x->lid), x->sm_lid, x->lmc, x->max_vl_num,
+         x->bad_pkey_cntr, x->qkey_viol_cntr, x->pkey_tbl_len, u17_to_32(x->lid), u17_to_32(x->sm_lid), x->lmc, x->max_vl_num,
          x->sm_sl, x->subnet_timeout, x->init_type_reply, x->active_width, x->active_speed, x->phys_state,
          x->link_layer, x->flags, x->port_cap_flags2);
 #else

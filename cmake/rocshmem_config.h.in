@@ -47,5 +47,5 @@
 #cmakedefine GDA_MLX5
 #cmakedefine GDA_SHCA
 #cmakedefine GDA_XSC
-#cmakedefine U16_LID
+#cmakedefine SHCA_GENERAL_DRIVER
 #cmakedefine HAVE_EXTERNAL_MPI
