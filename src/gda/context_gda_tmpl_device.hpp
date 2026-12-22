@@ -135,7 +135,8 @@ __device__ void GDAContext::amo_add_dp(void *dst, T value, int qp_idx, int pe) {
     int pe_turn = __shfl(pe, lane);  // 广播到整个 warp 
     if (pe_turn == pe) {
       qps[qp_idx].post_wqe_amo_dp_single_lane(sizeof(int64_t),
-          reinterpret_cast<uintptr_t>(get_remote_ptr(dst, pe)), gda_op_atomic_fa, value, 0, false);
+          reinterpret_cast<uintptr_t>(get_remote_ptr(dst, pe)),
+          static_cast<uint8_t>(QueuePair::OpCode::ATOMIC_FA), value, 0, false);
       need_turn = false;
     }
     turns = __ballot(need_turn);
@@ -2698,7 +2699,7 @@ __device__ inline int GDAContext::tile_reduce_typed(
 }
 
 template <typename T, ROCSHMEM_OP Op>
-__device__ inline int GDAContext::tile_reduce_typed_wave(
+__device__ __noinline__ int GDAContext::tile_reduce_typed_wave(
     rocshmem_team_t team, void* dst_data, const void* src_data,
     const size_t* dst_strides, const size_t* src_strides,
     const size_t* start_coord, const size_t* boundary, int ndim, int root) {
@@ -3124,5 +3125,7 @@ __device__ inline int GDAContext::tile_min_reduce_wg(rocshmem_team_t team,
 // Rooted MAX Reduction operations
 // Rooted MIN Reduction operations
 }  // namespace rocshmem
+
+#include "context_gda_tmpl_device_das.hpp"
 
 #endif  // LIBRARY_SRC_GDA_CONTEXT_TMPL_DEVICE_HPP_

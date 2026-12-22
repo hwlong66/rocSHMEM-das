@@ -350,7 +350,7 @@ __device__ __noinline__ void GDAContext::internal_reduce_wg_ipc_domain_pxn(GDATe
 // Wave reductions share one tiled broadcast-and-fold algorithm. Every source
 // tile is captured before any in-place output is changed.
 template <typename T, ROCSHMEM_OP Op, bool ReduceScatter>
-__device__ bool GDAContext::reduce_wave_pxn(rocshmem_team_t team, T *dst, const T *src, int nelems) {
+__device__ __noinline__ bool GDAContext::reduce_wave_pxn(rocshmem_team_t team, T *dst, const T *src, int nelems) {
   GDATeam *team_obj = reinterpret_cast<GDATeam *>(team);
   const auto *info = team_obj->tinfo_wrt_world;
 

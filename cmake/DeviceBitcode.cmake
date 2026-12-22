@@ -156,7 +156,7 @@ if(USE_IPC)
   )
 endif()
 
-# GDA QueuePair implementations are guarded by GDA_MUX/GDA_IONIC/GDA_BNXT/GDA_MLX5
+# GDA QueuePair implementations are guarded by GDA_MUX/GDA_IONIC/GDA_BNXT/GDA_MLX5/GDA_SHCA
 # in queue_pair_provider.hpp and (if GDA_MUX is enabled) queue_pair_mux.hpp.
 # Only compile the backend(s) enabled for this build so that declarations and definitions match.
 if(USE_GDA)
@@ -167,6 +167,19 @@ if(USE_GDA)
     ${CMAKE_CURRENT_SOURCE_DIR}/src/gda/collectives/fcollect_device.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/gda/backend_gda.cpp
   )
+  # DP and SHCA still have out-of-line device definitions.
+  if(GDA_MLX5)
+    list(APPEND BITCODE_SOURCES
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/gda/mlx5/queue_pair_mlx5_multiqp.cpp
+    )
+  endif()
+  if(GDA_SHCA)
+    list(APPEND BITCODE_SOURCES
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/gda/shca/queue_pair_shca.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/gda/shca/queue_pair_shca_multiqp.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/gda/shca/segment_builder_shca.cpp
+    )
+  endif()
 endif()
 
 # Build bitcode for each GPU architecture

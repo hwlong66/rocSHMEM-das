@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Hygon Information Technology Co., Ltd.
 // SPDX-License-Identifier: MIT
 
-#include "gda/queue_pair.hpp"
+#include "queue_pair_shca.hpp"
 #include "log.hpp"
 #include "util.hpp"
 #include "containers/free_list_impl.hpp"
@@ -9,7 +9,7 @@
 
 namespace rocshmem {
 
-__device__ __forceinline__ void QueuePair::shca_check_cqe_error(const volatile shca_cqe64 *cqe, uint8_t opcode, uint64_t cq_index) {
+__device__ void QueuePairSHCA::check_cqe_error(const volatile shca_cqe64 *cqe, uint8_t opcode, uint64_t cq_index) {
   if (opcode == SHCA_CQE_REQ_ERR || opcode == SHCA_CQE_RESP_ERR || opcode == SHCA_CQE_SIG_ERR) {
     LOGD_ERROR_ABORT("SHCA CQE error qp=%u cq=%llu opcode=%u syndrome=%u wqe=%u sop_qpn=%x",
                     qp_num, (unsigned long long)cq_index, (unsigned)opcode,
@@ -17,41 +17,12 @@ __device__ __forceinline__ void QueuePair::shca_check_cqe_error(const volatile s
   }
 }
 
-#define dbrec shca_dbrec
-#define sq_buf shca_sq_buf
-#define sq_wqe_cnt shca_sq_wqe_cnt
-#define sq_posted shca_sq_posted
-#define sq_db_touched shca_sq_db_touched
-#define sq_sunk shca_sq_sunk
-#define quiet_active shca_quiet_active
-#define quiet_posted shca_quiet_posted
-#define quiet_completed shca_quiet_completed
-#define cq_consumer shca_cq_consumer
-#define cq_dbrec shca_cq_dbrec
-#define cq_cnt shca_cq_cnt
-#define cq_log_cnt shca_cq_log_cnt
-#define outstanding_wqes shca_outstanding_wqes
-#define OUTSTANDING_TABLE_SIZE SHCA_OUTSTANDING_TABLE_SIZE
-
-__device__ void QueuePair::shca_post_wqe_rma_single(
-    int32_t length, uintptr_t laddr, uint32_t local_key,
-    uintptr_t raddr, uint32_t remote_key, uint8_t opcode) {
-  acquire_lock(&shca_sq_lock);
-  uint64_t sq_counter = shca_sq_posted++;
-  shca_wait_for_free_sq_slots(sq_counter, 1);
-  uint64_t sq_index = sq_counter % shca_sq_wqe_cnt;
-  shca_build_rma_wqe(sq_counter, sq_index, laddr, local_key,
-                     raddr, remote_key, length, opcode);
-  __atomic_signal_fence(__ATOMIC_SEQ_CST);
-  shca_ring_doorbell(sq_counter, static_cast<uint8_t>(1));
-  release_lock(&shca_sq_lock);
-}
-
-__device__ void QueuePair::shca_write_doorbell(uint64_t db_val,
-                                               uint64_t my_sq_counter) {
-  if (gpuHdpReg != nullptr) {
-    __hip_atomic_store(reinterpret_cast<uint32_t*>(gpuHdpReg), (uint32_t)0x1, __ATOMIC_SEQ_CST, __HIP_MEMORY_SCOPE_SYSTEM);
+__device__ void QueuePairSHCA::write_doorbell(uint64_t db_val,
+                                               uint64_t my_sq_counter, bool flush_hdp) {
+  if (flush_hdp && hdp_register() != nullptr) {
+    __hip_atomic_store(reinterpret_cast<uint32_t*>(hdp_register()), (uint32_t)0x1, __ATOMIC_SEQ_CST, __HIP_MEMORY_SCOPE_SYSTEM);
   }
+
   *dbrec = (uint32_t)my_sq_counter;
   __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
@@ -60,18 +31,19 @@ __device__ void QueuePair::shca_write_doorbell(uint64_t db_val,
   auto lanes = __ballot(true);
   while (lanes) {
     if (static_cast<int>(__lane_id()) == __ffsll(lanes) - 1) {
-      __hip_atomic_store(shca_db.ptr, db_val, __ATOMIC_SEQ_CST, __HIP_MEMORY_SCOPE_SYSTEM);
+      __hip_atomic_store(db.ptr, db_val, __ATOMIC_SEQ_CST, __HIP_MEMORY_SCOPE_SYSTEM);
     }
     lanes &= lanes - 1;
   }
-  if (shca_fwb_bufsize > 0) {
-      uint64_t db_uint = __hip_atomic_load(&shca_db.uint, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+
+  if (fwb_bufsize > 0) {
+      uint64_t db_uint = __hip_atomic_load(&db.uint, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
       db_uint ^= 0x100;
-      __hip_atomic_store(&shca_db.uint, db_uint, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+      __hip_atomic_store(&db.uint, db_uint, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
   }
 }
 
-__device__ void QueuePair::shca_quiet() {
+__device__ void QueuePairSHCA::quiet_internal() {
   // CQ reservations, ballots, and the per-wave scratch entry must all
   // refer to one QP, even when a wave has several active PE groups.
   const auto qp = reinterpret_cast<uintptr_t>(this);
@@ -81,13 +53,13 @@ __device__ void QueuePair::shca_quiet() {
     const auto leader_qp = __shfl(qp, leader);
     const auto group = __ballot(qp == leader_qp);
     if (qp == leader_qp) {
-      shca_quiet_wave();
+      quiet_wave();
     }
     lanes &= ~group;
   }
 }
 
-__device__ void QueuePair::shca_quiet_wave() {
+__device__ void QueuePairSHCA::quiet_wave() {
   constexpr size_t BROADCAST_SIZE = 1024 / WF_SIZE;
   __shared__ uint64_t wqe_broadcast[BROADCAST_SIZE];
   uint8_t wavefront_id = get_flat_block_id() / WF_SIZE;
@@ -118,7 +90,7 @@ __device__ void QueuePair::shca_quiet_wave() {
       if (is_leader) {
         done = __hip_atomic_compare_exchange_strong(&quiet_active, &active, active + quiet_amount, __ATOMIC_RELAXED, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
         if (done) {
-          wave_cq_consumer = __hip_atomic_fetch_add((uint64_t*)&cq_consumer, quiet_amount, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+          wave_cq_consumer = active;
         }
       }
       done = __shfl(done, leader_phys_lane_id);
@@ -128,7 +100,7 @@ __device__ void QueuePair::shca_quiet_wave() {
     uint64_t my_cq_index = my_cq_consumer % cq_cnt;
 
     if (my_logical_lane_id < quiet_amount) {
-      volatile shca_cqe64 *cqe_entry = &shca_cq_buf[my_cq_index];
+      volatile shca_cqe64 *cqe_entry = &cq_buf[my_cq_index];
       uint16_t wqe_counter{0};
       uint8_t own_se_op{0};
       uint8_t owner_bit = (my_cq_consumer >> cq_log_cnt) & 1;
@@ -141,7 +113,7 @@ __device__ void QueuePair::shca_quiet_wave() {
         uint64_t votes = __ballot(my_ownership_vote && my_opcode_vote);
         vote_failed = __popcll(votes) < quiet_amount;
         if (!vote_failed) {
-          shca_check_cqe_error(cqe_entry, own_se_op >> 4, my_cq_consumer);
+          check_cqe_error(cqe_entry, own_se_op >> 4, my_cq_consumer);
           wqe_counter = *((volatile uint16_t*)&cqe_entry->wqe_counter);
         }
       }
@@ -168,7 +140,7 @@ __device__ void QueuePair::shca_quiet_wave() {
   }
 }
 
-__device__ void QueuePair::shca_wait_for_free_sq_slots(
+__device__ void QueuePairSHCA::wait_for_free_sq_slots(
     uint64_t wave_sq_counter, uint8_t num_active_lanes) {
   while (true) {
     uint64_t db_touched = __hip_atomic_load(&sq_db_touched,
@@ -196,59 +168,58 @@ __device__ void QueuePair::shca_wait_for_free_sq_slots(
       break;
     }
 
-    shca_quiet();
+    quiet_internal();
   }
 }
 
-__device__ void QueuePair::shca_build_rma_wqe(
+__device__ void QueuePairSHCA::build_rma_wqe(
     uint64_t my_sq_counter, uint64_t my_sq_index, uintptr_t laddr,
     uint32_t local_key, uintptr_t raddr, uint32_t remote_key,
     int32_t size, uint8_t opcode) {
-  outstanding_wqes[my_sq_counter % OUTSTANDING_TABLE_SIZE] = my_sq_counter;
+  outstanding_wqes[my_sq_counter % SHCA_OUTSTANDING_TABLE_SIZE] = my_sq_counter;
 
   SegmentBuilder_SHCA seg_build(my_sq_index, sq_buf);
 
+  const bool inlined = opcode == static_cast<uint8_t>(OpCode::RDMA_WRITE) &&
+                       can_inline<OpCode::RDMA_WRITE>(size);
+  // Inline payloads above 12 bytes extend into the fourth segment.
+  const uint8_t ds = inlined && size + sizeof(shca_wqe_inline_data_seg) > 16 ? 4 : 3;
   seg_build.update_ctrl_seg(my_sq_counter, opcode, 0, qp_num,
-                            SHCA_WQE_CTRL_CQ_ALWAYS, 3, 0, 0);
+                            SHCA_WQE_CTRL_CQ_ALWAYS, ds, 0, 0);
   seg_build.update_raddr_seg(raddr, remote_key);
 
-  if (size <= inline_threshold && opcode == gda_op_rdma_write) {
+  if (inlined) {
     seg_build.update_inl_data_seg(reinterpret_cast<const void*>(laddr), size);
   } else {
     seg_build.update_data_seg(laddr, size, local_key);
   }
 }
 
-__device__ __forceinline__ void QueuePair::shca_wait_for_db_touched_eq(
+__device__ void QueuePairSHCA::wait_for_db_touched_eq(
     uint64_t target_sq_counter) {
   uint64_t db_touched {0};
   do {
     db_touched = __hip_atomic_load(&sq_db_touched,
-                 __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+                 __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT);
   } while (db_touched != target_sq_counter);
 }
 
-__device__ void QueuePair::shca_ring_doorbell(
-    uint64_t wave_sq_counter, uint8_t num_wqes) {
-  shca_wait_for_db_touched_eq(wave_sq_counter);
+__device__ void QueuePairSHCA::ring_doorbell(
+    uint64_t wave_sq_counter, uint8_t num_wqes, bool flush_hdp) {
+  wait_for_db_touched_eq(wave_sq_counter);
+  const uint64_t end = wave_sq_counter + num_wqes;
+  const uint64_t index = (end - 1) % sq_wqe_cnt;
+  write_doorbell(sq_buf[index * (64 / sizeof(uint64_t))], end, flush_hdp);
 
-  uint8_t *base_ptr = reinterpret_cast<uint8_t*>(sq_buf);
-  uint64_t* ctrl_wqe_8B_for_db =
-      reinterpret_cast<uint64_t*>(&base_ptr[64 *
-        ((wave_sq_counter + num_wqes - 1) % sq_wqe_cnt)]);
-
-  shca_write_doorbell(*ctrl_wqe_8B_for_db, wave_sq_counter + num_wqes);
-
-  __hip_atomic_fetch_add((uint64_t*)&quiet_posted, num_wqes,
-    __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
-
-  __hip_atomic_store(&sq_db_touched, wave_sq_counter + num_wqes,
-    __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+  // Only regular WQEs request CQEs. DP calls write_doorbell directly.
+  __hip_atomic_fetch_add(&quiet_posted, static_cast<uint64_t>(num_wqes),
+                         __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
+  __hip_atomic_store(&sq_db_touched, end, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
 }
 
-__device__ void QueuePair::shca_post_wqe_rma(int32_t size, uintptr_t raddr,
+__device__ void QueuePairSHCA::post_wqe_rma(int32_t size, uintptr_t raddr,
     uint32_t remote_key, uintptr_t laddr, uint32_t local_key,
-    uint8_t opcode, ActiveWFInfo &wf_info, bool ring_db) {
+    uint8_t opcode, const ActiveWFInfo &wf_info) {
   uint8_t num_active_lanes = wf_info.num_pe_group_lanes;
   uint8_t my_logical_lane_id = wf_info.pe_group_logical_lane_id;
   bool is_leader = wf_info.is_pe_group_first;
@@ -269,27 +240,27 @@ __device__ void QueuePair::shca_post_wqe_rma(int32_t size, uintptr_t raddr,
   my_sq_index     = my_sq_counter % sq_wqe_cnt;
 
   // 2. Wait for SQ space for the whole wave
-  shca_wait_for_free_sq_slots(wave_sq_counter, num_active_lanes);
+  wait_for_free_sq_slots(wave_sq_counter, num_active_lanes);
 
   // 3. Build the WQE for this lane
-  shca_build_rma_wqe(my_sq_counter, my_sq_index, laddr, local_key,
+  build_rma_wqe(my_sq_counter, my_sq_index, laddr, local_key,
                      raddr, remote_key, size, opcode);
 
   __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
-  // 4. Leader rings doorbell for the wave
-  if (is_leader && ring_db) {
-    shca_ring_doorbell(wave_sq_counter, num_wqes);
+  // 4. Leader publishes or defers the wave
+  if (is_leader) {
+    ring_doorbell(wave_sq_counter, num_wqes);
   }
 }
 
 __device__ __forceinline__ uint64_t*
-QueuePair::shca_allocate_wave_fetching_atomic_buffer(
+QueuePairSHCA::allocate_wave_fetching_atomic_buffer(
     uint64_t wave_sq_counter, bool is_leader,
     uint64_t leader_phys_lane_id) {
   uint64_t* wave_fetch_atomic{nullptr};
   if (is_leader) {
-    shca_wait_for_db_touched_eq(wave_sq_counter);
+    wait_for_db_touched_eq(wave_sq_counter);
 
     auto res = fetching_atomic_freelist->pop_front();
     while (!res.success) {
@@ -302,12 +273,12 @@ QueuePair::shca_allocate_wave_fetching_atomic_buffer(
   return wave_fetch_atomic;
 }
 
-__device__ void QueuePair::shca_build_amo_wqe(
+__device__ void QueuePairSHCA::build_amo_wqe(
     uint64_t my_sq_counter, uint64_t my_sq_index, uintptr_t raddr,
     uint32_t remote_key, uint8_t opcode, int64_t atomic_data,
     int64_t atomic_cmp, bool fetching,
     uint64_t *wave_fetch_atomic) {
-  outstanding_wqes[my_sq_counter % OUTSTANDING_TABLE_SIZE] = my_sq_counter;
+  outstanding_wqes[my_sq_counter % SHCA_OUTSTANDING_TABLE_SIZE] = my_sq_counter;
 
   SegmentBuilder_SHCA seg_build(my_sq_index, sq_buf);
   seg_build.update_ctrl_seg(my_sq_counter, opcode, 0, qp_num,
@@ -322,9 +293,9 @@ __device__ void QueuePair::shca_build_amo_wqe(
   }
 }
 
-__device__ uint64_t QueuePair::shca_post_wqe_amo(
+__device__ uint64_t QueuePairSHCA::post_wqe_amo(
     uintptr_t raddr, uint32_t remote_key, uint8_t opcode,
-    int64_t atomic_data, int64_t atomic_cmp, ActiveWFInfo &wf_info,
+    int64_t atomic_data, int64_t atomic_cmp, const ActiveWFInfo &wf_info,
     bool fetching, bool fence) {
   uint8_t num_active_lanes = wf_info.num_pe_group_lanes;
   uint8_t my_logical_lane_id = wf_info.pe_group_logical_lane_id;
@@ -346,32 +317,32 @@ __device__ uint64_t QueuePair::shca_post_wqe_amo(
   my_sq_index     = my_sq_counter % sq_wqe_cnt;
 
   // 2. Wait for SQ space for the whole wave
-  shca_wait_for_free_sq_slots(wave_sq_counter, num_active_lanes);
+  wait_for_free_sq_slots(wave_sq_counter, num_active_lanes);
 
   uint64_t* wave_fetch_atomic{nullptr};
   if (fetching) {
-    wave_fetch_atomic = shca_allocate_wave_fetching_atomic_buffer(
+    wave_fetch_atomic = allocate_wave_fetching_atomic_buffer(
         wave_sq_counter,
         is_leader,
         leader_phys_lane_id);
   }
 
   // 3. Build the WQE for this lane
-  shca_build_amo_wqe(my_sq_counter, my_sq_index, raddr, remote_key, opcode,
+  build_amo_wqe(my_sq_counter, my_sq_index, raddr, remote_key, opcode,
                      atomic_data, atomic_cmp, fetching,
-                     wave_fetch_atomic + my_logical_lane_id);
+                     fetching ? wave_fetch_atomic + my_logical_lane_id : nullptr);
 
   __atomic_signal_fence(__ATOMIC_SEQ_CST);
 
   // 4. Leader rings doorbell for the wave
   if (is_leader) {
-    shca_ring_doorbell(wave_sq_counter, num_wqes);
+    ring_doorbell(wave_sq_counter, num_wqes, /*flush_hdp=*/false);
   }
 
   // 5. Fetch result if requested
   uint64_t ret{0};
   if (fetching) {
-    shca_quiet();
+    quiet_internal();
     ret = wave_fetch_atomic[my_logical_lane_id];
 
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
@@ -383,8 +354,50 @@ __device__ uint64_t QueuePair::shca_post_wqe_amo(
   return ret;
 }
 
-__device__ void QueuePair::shca_quiet_single() {
-  shca_quiet();
+__device__ void QueuePairSHCA::post_wqe_rma_single(
+    int32_t length, uintptr_t laddr, uint32_t local_key,
+    uintptr_t raddr, uint32_t remote_key, uint8_t opcode) {
+  uint64_t sq_counter = __hip_atomic_fetch_add(&sq_posted, 1, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+  wait_for_free_sq_slots(sq_counter, 1);
+  uint64_t sq_index = sq_counter % sq_wqe_cnt;
+  build_rma_wqe(sq_counter, sq_index, laddr, local_key,
+                     raddr, remote_key, length, opcode);
+  __atomic_signal_fence(__ATOMIC_SEQ_CST);
+  ring_doorbell(sq_counter, 1);
+}
+
+__device__ uint64_t QueuePairSHCA::post_wqe_amo_single(
+    uintptr_t raddr, uint32_t remote_key, uint8_t opcode,
+    int64_t atomic_data, int64_t atomic_cmp, bool fetching, bool fence) {
+  (void)fence;
+  uint64_t sq_counter = __hip_atomic_fetch_add(&sq_posted, 1, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+  wait_for_free_sq_slots(sq_counter, 1);
+  uint64_t sq_index = sq_counter % sq_wqe_cnt;
+  uint64_t *atomic_addr = nonfetching_atomic;
+  if (fetching) {
+    // Reserve fetch buffers in SQ order, as in the wave path.
+    wait_for_db_touched_eq(sq_counter);
+    auto res = fetching_atomic_freelist->pop_front();
+    while (!res.success) res = fetching_atomic_freelist->pop_front();
+    atomic_addr = res.value;
+  }
+
+  build_amo_wqe(sq_counter, sq_index, raddr, remote_key, opcode,
+                     atomic_data, atomic_cmp, fetching, atomic_addr);
+  __atomic_signal_fence(__ATOMIC_SEQ_CST);
+  ring_doorbell(sq_counter, static_cast<uint8_t>(1), /*flush_hdp=*/false);
+
+  uint64_t result = 0;
+  if (fetching) {
+    quiet_internal();
+    result = *atomic_addr;
+    fetching_atomic_freelist->push_back(atomic_addr);
+  }
+  return result;
+}
+
+__device__ void QueuePairSHCA::quiet_single() {
+  quiet_internal();
 }
 
 }  // namespace rocshmem

@@ -248,7 +248,9 @@ __device__ void GDAContext::pe_quiet(size_t pe) {
 }
 
 __device__ void GDAContext::qp_quiet(size_t qp_idx) {
-  qps[qp_idx].quiet_dp_single_lane();
+  if (is_thread_zero_in_wave()) {
+    qps[qp_idx].quiet_dp_single_lane();
+  }
 }
 
 __device__ void *GDAContext::shmem_ptr(const void *dest, int pe) {
@@ -391,7 +393,7 @@ __device__ void GDAContext::putmem_nbi_wave_dp(void *dest, const void *source,
   if (is_thread_zero_in_wave()) {
      qps[qp_idx].post_wqe_rma_dp_single_lane(static_cast<int32_t>(nelems),
         reinterpret_cast<uintptr_t>(source), reinterpret_cast<uintptr_t>(get_remote_ptr(dest, pe)),
-        gda_op_rdma_write);
+        static_cast<uint8_t>(QueuePair::OpCode::RDMA_WRITE));
   }
 }
 

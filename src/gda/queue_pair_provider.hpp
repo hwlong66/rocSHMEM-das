@@ -24,6 +24,9 @@ namespace rocshmem { using QueuePair = QueuePairBNXT; }
 #elif defined(GDA_MLX5)
 #include "gda/mlx5/queue_pair_mlx5.hpp"
 namespace rocshmem { using QueuePair = QueuePairMLX5; }
+#elif defined(GDA_SHCA)
+#include "gda/shca/queue_pair_shca.hpp"
+namespace rocshmem { using QueuePair = QueuePairSHCA; }
 #endif
 
 #endif  // LIBRARY_SRC_GDA_QUEUE_PAIR_PROVIDER_HPP_

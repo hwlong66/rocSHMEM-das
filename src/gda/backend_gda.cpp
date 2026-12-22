@@ -2652,6 +2652,43 @@ QueuePairInitInfo GDABackend::gpu_qp_init_info(int conn_num) {
           .gpuHdpReg  = gpuHdpReg_};
 }
 
+namespace {
+template <typename Provider>
+uint8_t configured_inline_threshold() {
+  using Traits = QueuePairTraits<Provider>;
+  static_assert(Traits::InlineMax <= UINT8_MAX);
+  const size_t requested = envvar::gda::inline_threshold.get_value();
+  if (requested > Traits::InlineThreshold) {
+    return static_cast<uint8_t>(std::min(requested, Traits::InlineMax));
+  }
+  return Traits::InlineThreshold;
+}
+}  // namespace
+
+uint8_t GDABackend::get_inline_threshold(GDAProvider provider) {
+  switch (provider) {
+#if defined(GDA_MLX5)
+  case GDAProvider::MLX5:
+    return configured_inline_threshold<QueuePairMLX5>();
+#endif
+#if defined(GDA_SHCA)
+  case GDAProvider::SHCA:
+    return configured_inline_threshold<QueuePairSHCA>();
+#endif
+#if defined(GDA_IONIC)
+  case GDAProvider::IONIC:
+    return QueuePairTraits<QueuePairIONIC>::InlineThreshold;
+#endif
+#if defined(GDA_BNXT)
+  case GDAProvider::BNXT:
+    return QueuePairTraits<QueuePairBNXT>::InlineThreshold;
+#endif
+  default:
+    assert(false && "Invalid GDA provider");
+    return 0;
+  }
+}
+
 void GDABackend::create_qps(int sq_length) {
   struct ibv_qp_init_attr_ex attr;
 
@@ -2662,38 +2699,9 @@ void GDABackend::create_qps(int sq_length) {
   attr.qp_type             = IBV_QPT_RC;
   attr.comp_mask           = IBV_QP_INIT_ATTR_PD;
 
-  /* Set provider-specific QP creation attibutes
-   * Note that only ionic actually uses this code path currently */
-  switch (gda_provider) {
-#if defined(GDA_IONIC)
-  case GDAProvider::IONIC:
-    attr.cap.max_inline_data = QueuePairTraits<QueuePairIONIC>::InlineThreshold;
-    attr.cap.max_recv_sge    = 1; // TODO allow zero sges in the driver
-    break;
-#endif
-#if defined(GDA_BNXT)
-  case GDAProvider::BNXT:
-    attr.cap.max_inline_data = QueuePairTraits<QueuePairBNXT>::InlineThreshold;
-    break;
-#endif
-#if defined(GDA_MLX5)
-  case GDAProvider::MLX5:
-    attr.cap.max_inline_data = QueuePairTraits<QueuePairMLX5>::InlineThreshold;
-    break;
-#endif
-// todo: handle SHCA QP creation attributes
-// #if defined(GDA_SHCA)
-//   case GDAProvider::SHCA:
-//     attr.cap.max_inline_data = QueuePairTraits<QueuePairSHCA>::InlineThreshold;
-//     break;
-// #endif
-  default:
-    assert(false /* invalid GDAProvider */);
-    break;
-  }
-
-  if (envvar::gda::inline_threshold > attr.cap.max_inline_data) {
-    attr.cap.max_inline_data = min(8 * 64, envvar::gda::inline_threshold);
+  attr.cap.max_inline_data = get_inline_threshold(gda_provider);
+  if (gda_provider == GDAProvider::IONIC) {
+    attr.cap.max_recv_sge = 1; // TODO allow zero sges in the driver
   }
 
   for (size_t i = 0; i < qps.size(); i++) {
