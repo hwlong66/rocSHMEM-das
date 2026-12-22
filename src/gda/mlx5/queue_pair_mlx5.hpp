@@ -43,9 +43,9 @@ template <> struct QueuePairTraits<QueuePairMLX5> {
   static constexpr size_t InlineMax = sizeof(gda_mlx5_wqe_inline_data::data);
 
   /*
-   * @brief mlx5 preferred inlining threshold is the same as the maximum
+   * @brief Default inline threshold before the runtime override
    */
-  static constexpr size_t InlineThreshold = InlineMax;
+  static constexpr size_t InlineThreshold = 8;
 };
 
 class QueuePairMLX5 : public QueuePairDevice<QueuePairMLX5> {
@@ -105,17 +105,15 @@ public:
 
   __device__ void quiet_dp_single_lane();
 
+  __device__ bool fcollect_test(uint64_t ticket);
+  __device__ bool fcollect_try_put(void *dest, const void *source, size_t bytes, uint64_t *ticket);
+  __device__ bool fcollect_try_ready(long *dest, uint64_t *ticket);
+
   __device__ void post_wqe_rma_dp_single_lane(int32_t size, uintptr_t laddr,
       uintptr_t raddr, uint8_t opcode);
 
   __device__ void post_wqe_amo_dp_single_lane(int32_t size, uintptr_t raddr, uint8_t opcode,
       int64_t atomic_data, int64_t atomic_cmp, bool fetch);
-
-  ///////////////////////////////////////////////////////////////////////////////////////////////////////
-
-  __device__ uint64_t mlx5_post_wqe_amo(int32_t size, uintptr_t raddr,
-      uint8_t opcode, int64_t atomic_data, int64_t atomic_cmp, bool fetch,
-      ActiveWFInfo &wf_info);
 
 private:
 #if GDA_MLX5_LOCK_USE_S_WAKEUP
@@ -127,6 +125,7 @@ private:
 #endif
 
   __device__ void ring_doorbell(uint64_t sq_post, const gda_mlx5_wqe& wqe);
+  __device__ uint64_t fcollect_completed_locked();
   __device__ void poll_cq_until(uint16_t requested_available_slots);
 
   static __device__ void acquire_lock(uint32_t* lock);
@@ -419,8 +418,8 @@ __device__ inline void QueuePairMLX5::poll_cq_until(uint16_t requested_available
 
 __device__ __forceinline__ void QueuePairMLX5::ring_doorbell(
     uint64_t sq_post, const gda_mlx5_wqe& wqe) {
-  if (gpuHdpReg != nullptr) {
-    __hip_atomic_store(reinterpret_cast<uint32_t*>(gpuHdpReg), (uint32_t)0x1, __ATOMIC_SEQ_CST, __HIP_MEMORY_SCOPE_SYSTEM);
+  if (hdp_register() != nullptr) {
+    __hip_atomic_store(reinterpret_cast<uint32_t*>(hdp_register()), (uint32_t)0x1, __ATOMIC_SEQ_CST, __HIP_MEMORY_SCOPE_SYSTEM);
   }
 
   // sq_wqebb_counter is the least significant bits of the post counter
@@ -551,60 +550,62 @@ __device__ inline __noinline__ void QueuePairMLX5::print_cqe_error(
 #endif  // BUILD_DEBUG_DEVICE
 
 // These helpers never spin while holding a QP lock. All WQEs request a CQE.
-__device__ uint64_t QueuePairMLX5::fcollect_completed_locked() {
-  const uint64_t post = mlx5_sq.post;
-  auto *cqe = mlx5_cq.buf;
+__device__ inline uint64_t QueuePairMLX5::fcollect_completed_locked() {
+  const uint64_t post = sq.post;
+  auto *cqe = cq.buf;
   const uint32_t word = __hip_atomic_load(reinterpret_cast<uint32_t*>(&cqe->wqe_counter),
       __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_SYSTEM);
   const uint8_t opcode = word >> 28;
+#if defined(BUILD_DEBUG_DEVICE)
   if (opcode != MLX5_CQE_INVALID && opcode != MLX5_CQE_REQ)
-    mlx5_print_cqe_error(cqe, opcode);
+    print_cqe_error(cqe, opcode, (word >> 24) & MLX5_CQE_OWNER_MASK);
+#endif
   return fcollect_completed_prefix(post,
       endian::from_be(static_cast<__be16>(word)), opcode != MLX5_CQE_INVALID);
 }
 
-__device__ bool QueuePairMLX5::fcollect_test(uint64_t ticket) {
-  if (__hip_atomic_exchange(&mlx5_sq.lock, 1, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT)) return false;
+__device__ inline bool QueuePairMLX5::fcollect_test(uint64_t ticket) {
+  if (__hip_atomic_exchange(&sq.lock, 1, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT)) return false;
   const bool done = fcollect_completed_locked() >= ticket;
-  release_lock(&mlx5_sq.lock);
+  release_lock(&sq.lock);
   return done;
 }
 
 
-__device__ bool QueuePairMLX5::fcollect_try_put(void *dest, const void *source,
+__device__ inline bool QueuePairMLX5::fcollect_try_put(void *dest, const void *source,
     size_t bytes, uint64_t *ticket) {
-  if (__hip_atomic_exchange(&mlx5_sq.lock, 1, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT)) return false;
-  if (mlx5_sq.post - fcollect_completed_locked() >= mlx5_sq.depth) {
-    release_lock(&mlx5_sq.lock); return false;
+  if (__hip_atomic_exchange(&sq.lock, 1, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT)) return false;
+  if (sq.post - fcollect_completed_locked() >= sq.depth) {
+    release_lock(&sq.lock); return false;
   }
   auto [address, key] = get_raddr_info(dest);
-  const bool inlined = gda_mlx5_wqe_rma::can_inline(gda_op_rdma_write, bytes, inline_threshold);
-  const uint32_t local_key = inlined ? 0 : get_lkey(reinterpret_cast<uintptr_t>(source));
-  const uint16_t index = mlx5_sq.post;
-  gda_mlx5_wqe wqe{index, gda_op_rdma_write, qp_num, MLX5_WQE_CTRL_CQ_UPDATE,
-      address, byteswap<uint32_t>(key), reinterpret_cast<uintptr_t>(source),
-      byteswap<uint32_t>(local_key), static_cast<uint32_t>(bytes), inlined};
-  mlx5_sq.buf[index & mlx5_sq.depth_mask] = wqe;
-  *ticket = ++mlx5_sq.post;
-  ring_doorbell(mlx5_sq.post, mlx5_sq.buf[index & mlx5_sq.depth_mask]);
-  release_lock(&mlx5_sq.lock);
+  const bool inlined = can_inline<OpCode::RDMA_WRITE>(bytes);
+  auto [local_addr, local_key] = get_laddr_info(source, inlined);
+  const uint16_t index = sq.post;
+  gda_mlx5_wqe wqe{index, static_cast<uint8_t>(OpCode::RDMA_WRITE), qp_num, MLX5_WQE_CTRL_CQ_UPDATE,
+      address, key, local_addr,
+      local_key, static_cast<uint32_t>(bytes), inlined};
+  sq.buf[index & sq.depth_mask] = wqe;
+  *ticket = ++sq.post;
+  ring_doorbell(sq.post, sq.buf[index & sq.depth_mask]);
+  release_lock(&sq.lock);
   return true;
 }
 
-__device__ bool QueuePairMLX5::fcollect_try_ready(long *dest, uint64_t *ticket) {
-  if (__hip_atomic_exchange(&mlx5_sq.lock, 1, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT)) return false;
-  if (mlx5_sq.post - fcollect_completed_locked() >= mlx5_sq.depth) {
-    release_lock(&mlx5_sq.lock); return false;
+__device__ inline bool QueuePairMLX5::fcollect_try_ready(long *dest, uint64_t *ticket) {
+  if (__hip_atomic_exchange(&sq.lock, 1, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT)) return false;
+  if (sq.post - fcollect_completed_locked() >= sq.depth) {
+    release_lock(&sq.lock); return false;
   }
   auto [address, key] = get_raddr_info(dest);
-  const uint16_t index = mlx5_sq.post;
-  gda_mlx5_wqe wqe{index, gda_op_atomic_fa, qp_num, MLX5_WQE_CTRL_CQ_UPDATE,
-      address, byteswap<uint32_t>(key), uint64_t{1}, uint64_t{0},
-      reinterpret_cast<uintptr_t>(nonfetching_atomic), byteswap<uint32_t>(nonfetching_atomic_lkey)};
-  mlx5_sq.buf[index & mlx5_sq.depth_mask] = wqe;
-  *ticket = ++mlx5_sq.post;
-  ring_doorbell(mlx5_sq.post, mlx5_sq.buf[index & mlx5_sq.depth_mask]);
-  release_lock(&mlx5_sq.lock);
+  const uint16_t index = sq.post;
+  gda_mlx5_wqe wqe{index, static_cast<uint8_t>(OpCode::ATOMIC_FA), qp_num, MLX5_WQE_CTRL_CQ_UPDATE,
+      address, key, uint64_t{1}, uint64_t{0},
+      reinterpret_cast<uintptr_t>(nonfetching_atomic), nonfetching_atomic_lkey};
+  sq.buf[index & sq.depth_mask] = wqe;
+  *ticket = ++sq.post;
+  ring_doorbell(sq.post, sq.buf[index & sq.depth_mask]);
+  release_lock(&sq.lock);
   return true;
 }
 

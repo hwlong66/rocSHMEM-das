@@ -45,6 +45,9 @@ void init_constant_memory(void) {
 #if defined(USE_GDA)
   if (constmem_values.backend_type == BackendType::GDA_BACKEND) {
     constmem_values.gda_provider = static_cast<GDABackend*>(backend)->get_gda_provider();
+    constmem_values.inline_threshold = GDABackend::get_inline_threshold(constmem_values.gda_provider);
+    LOG_TRACE("GDA RDMA WRITE inline threshold: %u bytes",
+              static_cast<unsigned>(constmem_values.inline_threshold));
     constmem_values.pxn_enabled = !envvar::disable_pxn;
     constmem_values.proxy_route_round_robin = constmem_values.pxn_enabled &&
         static_cast<std::string>(envvar::pxn_route_policy) == "proxy";
@@ -98,6 +101,10 @@ extern "C" void rocshmem_gin_init_constmem(int provider, int rank) {
   if (hipGetSymbolAddress(reinterpret_cast<void**>(&cm_addr),
                           HIP_SYMBOL(constmem)) == hipSuccess) {
     CHECK_HIP(hipMemcpy(&cm_addr->gda_provider, &gda_prov, sizeof(gda_prov), hipMemcpyDefault));
+#if defined(USE_GDA)
+    const auto threshold = GDABackend::get_inline_threshold(gda_prov);
+    CHECK_HIP(hipMemcpy(&cm_addr->inline_threshold, &threshold, sizeof(threshold), hipMemcpyDefault));
+#endif
   }
 
   // Initialize logd_constants for device-side error reporting

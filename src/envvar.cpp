@@ -255,7 +255,7 @@ namespace envvar {
       "Enables PCIe Relaxed Ordering when registering the symmetric heap with the RDMA NICs. 0: Disabled; 1: Enabled",
       false);
     const var<size_t> inline_threshold("RDMA_INLINE_THRESHOLD",
-      "Sets the inline threshold for RDMA operations. Default value is 8 bytes.",
+      "MLX5 and SHCA RDMA WRITE inline threshold in bytes. Defaults to 8; values are clamped to [8, 28].",
       8);
     const var<bool> enable_dmabuf("ENABLE_DMABUF",
       "Enable dmabuf support for memory registration. 0: Disabled; 1: Enabled",

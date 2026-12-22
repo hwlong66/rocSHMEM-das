@@ -31,6 +31,9 @@
 #if defined(GDA_MLX5)
 #include "gda/mlx5/queue_pair_mlx5.hpp"
 #endif
+#if defined(GDA_SHCA)
+#include "gda/shca/queue_pair_shca.hpp"
+#endif
 
 namespace rocshmem {
 
@@ -58,6 +61,9 @@ template <> struct QueuePairTraits<QueuePairMux> {
 #if defined(GDA_MLX5)
                 QueuePairTraits<QueuePairMLX5>::InlineMax,
 #endif
+#if defined(GDA_SHCA)
+                QueuePairTraits<QueuePairSHCA>::InlineMax,
+#endif
                 });
 
   static constexpr size_t InlineThreshold =
@@ -70,6 +76,9 @@ template <> struct QueuePairTraits<QueuePairMux> {
 #endif
 #if defined(GDA_MLX5)
                 QueuePairTraits<QueuePairMLX5>::InlineThreshold,
+#endif
+#if defined(GDA_SHCA)
+                QueuePairTraits<QueuePairSHCA>::InlineThreshold,
 #endif
                 });
 };
@@ -85,6 +94,9 @@ private:
 #endif
 #if defined(GDA_MLX5)
     QueuePairMLX5  mlx5;
+#endif
+#if defined(GDA_SHCA)
+    QueuePairSHCA  shca;
 #endif
   };
   static_assert(std::is_aggregate_v<QueuePairUnion>,
@@ -112,6 +124,10 @@ public:
 #if defined(GDA_MLX5)
   __host__ QueuePairMux(QueuePairMLX5&& mlx5)
     : qp{.mlx5 = std::move(mlx5)}  { provider = GDAProvider::MLX5;  }
+#endif
+#if defined(GDA_SHCA)
+  __host__ QueuePairMux(QueuePairSHCA&& shca)
+    : qp{.shca = std::move(shca)}  { provider = GDAProvider::SHCA;  }
 #endif
 
   __host__ QueuePairMux(const QueuePairMux& other)            = delete;
@@ -146,6 +162,67 @@ public:
                                        PostOpt<Options...> = {});
 
   __device__ __forceinline__ void quiet_single();
+  __device__ uint32_t* hdp_register() const;
+
+#if defined(GDA_MLX5)
+  // The SHCA progress path retires batches synchronously.
+  __device__ bool fcollect_test(uint64_t ticket) {
+    return get_provider() == GDAProvider::MLX5 && qp.mlx5.fcollect_test(ticket);
+  }
+  __device__ bool fcollect_try_put(void *dest, const void *source, size_t bytes, uint64_t *ticket) {
+    return get_provider() == GDAProvider::MLX5 && qp.mlx5.fcollect_try_put(dest, source, bytes, ticket);
+  }
+  __device__ bool fcollect_try_ready(long *dest, uint64_t *ticket) {
+    return get_provider() == GDAProvider::MLX5 && qp.mlx5.fcollect_try_ready(dest, ticket);
+  }
+#endif
+
+  __device__ void quiet_dp_single_lane() {
+    switch (get_provider()) {
+#if defined(GDA_MLX5)
+    case GDAProvider::MLX5:
+      return qp.mlx5.quiet_dp_single_lane();
+#endif
+#if defined(GDA_SHCA)
+    case GDAProvider::SHCA:
+      return qp.shca.quiet_dp_single_lane();
+#endif
+    default: LOGD_ERROR_ABORT("Unsupported DP provider");
+    }
+  }
+
+  __device__ void post_wqe_rma_dp_single_lane(int32_t size, uintptr_t laddr,
+      uintptr_t raddr, uint8_t opcode) {
+    assert(opcode == static_cast<uint8_t>(OpCode::RDMA_WRITE));
+    switch (get_provider()) {
+#if defined(GDA_MLX5)
+    case GDAProvider::MLX5:
+      return qp.mlx5.post_wqe_rma_dp_single_lane(size, laddr, raddr, static_cast<uint8_t>(QueuePairMLX5::OpCode::RDMA_WRITE));
+#endif
+#if defined(GDA_SHCA)
+    case GDAProvider::SHCA:
+      return qp.shca.post_wqe_rma_dp_single_lane(size, laddr, raddr, static_cast<uint8_t>(QueuePairSHCA::OpCode::RDMA_WRITE));
+#endif
+    default: LOGD_ERROR_ABORT("Unsupported DP provider");
+    }
+  }
+
+  __device__ void post_wqe_amo_dp_single_lane(int32_t size, uintptr_t raddr,
+      uint8_t opcode, int64_t data, int64_t cmp, bool fetch) {
+    assert(opcode == static_cast<uint8_t>(OpCode::ATOMIC_FA));
+    switch (get_provider()) {
+#if defined(GDA_MLX5)
+    case GDAProvider::MLX5:
+      return qp.mlx5.post_wqe_amo_dp_single_lane(size, raddr, static_cast<uint8_t>(QueuePairMLX5::OpCode::ATOMIC_FA), data, cmp, fetch);
+#endif
+#if defined(GDA_SHCA)
+    case GDAProvider::SHCA:
+      return qp.shca.post_wqe_amo_dp_single_lane(size, raddr, static_cast<uint8_t>(QueuePairSHCA::OpCode::ATOMIC_FA), data, cmp, fetch);
+#endif
+    default: LOGD_ERROR_ABORT("Unsupported DP provider");
+    }
+  }
+
 
 
   /**
@@ -260,6 +337,11 @@ __device__ __forceinline__ void QueuePairMux::post_wqe_rma(
     return qp.mlx5.post_wqe_rma<provider_op<Op, QueuePairMLX5>()>(
                                 laddr, lkey, raddr, rkey, size, wf_info, options);
 #endif
+#if defined(GDA_SHCA)
+  case GDAProvider::SHCA:
+    return qp.shca.post_wqe_rma<provider_op<Op, QueuePairSHCA>()>(
+                                laddr, lkey, raddr, rkey, size, wf_info, options);
+#endif
   default:
     invalid_provider();
   }
@@ -283,6 +365,11 @@ __device__ __forceinline__ void QueuePairMux::post_wqe_rma_single(
 #if defined(GDA_MLX5)
   case GDAProvider::MLX5:
     return qp.mlx5.post_wqe_rma_single<provider_op<Op, QueuePairMLX5>()>(
+                                       laddr, lkey, raddr, rkey, size, options);
+#endif
+#if defined(GDA_SHCA)
+  case GDAProvider::SHCA:
+    return qp.shca.post_wqe_rma_single<provider_op<Op, QueuePairSHCA>()>(
                                        laddr, lkey, raddr, rkey, size, options);
 #endif
   default:
@@ -311,6 +398,11 @@ __device__ __forceinline__ QueuePairMux::amo_ret_t<Fetch> QueuePairMux::post_wqe
     return qp.mlx5.post_wqe_amo<provider_op<Op, QueuePairMLX5>(), Fetch>(
                                 raddr, rkey, swap_add, compare, wf_info, options);
 #endif
+#if defined(GDA_SHCA)
+  case GDAProvider::SHCA:
+    return qp.shca.post_wqe_amo<provider_op<Op, QueuePairSHCA>(), Fetch>(
+                                raddr, rkey, swap_add, compare, wf_info, options);
+#endif
   default:
     invalid_provider();
   }
@@ -337,8 +429,31 @@ __device__ __forceinline__ QueuePairMux::amo_ret_t<Fetch> QueuePairMux::post_wqe
     return qp.mlx5.post_wqe_amo_single<provider_op<Op, QueuePairMLX5>(), Fetch>(
                                        raddr, rkey, swap_add, compare, options);
 #endif
+#if defined(GDA_SHCA)
+  case GDAProvider::SHCA:
+    return qp.shca.post_wqe_amo_single<provider_op<Op, QueuePairSHCA>(), Fetch>(
+                                       raddr, rkey, swap_add, compare, options);
+#endif
   default:
     invalid_provider();
+  }
+}
+
+__device__ inline uint32_t* QueuePairMux::hdp_register() const {
+  switch (get_provider()) {
+#if defined(GDA_MLX5)
+  case GDAProvider::MLX5: return qp.mlx5.hdp_register();
+#endif
+#if defined(GDA_SHCA)
+  case GDAProvider::SHCA: return qp.shca.hdp_register();
+#endif
+#if defined(GDA_IONIC)
+  case GDAProvider::IONIC: return qp.ionic.hdp_register();
+#endif
+#if defined(GDA_BNXT)
+  case GDAProvider::BNXT: return qp.bnxt.hdp_register();
+#endif
+  default: __builtin_unreachable();
   }
 }
 
@@ -355,6 +470,10 @@ __device__ __forceinline__ void QueuePairMux::quiet_single() {
 #if defined(GDA_MLX5)
   case GDAProvider::MLX5:
     return qp.mlx5.quiet_single();
+#endif
+#if defined(GDA_SHCA)
+  case GDAProvider::SHCA:
+    return qp.shca.quiet_single();
 #endif
   default:
     invalid_provider();
@@ -376,6 +495,10 @@ QueuePairMux::get_laddr_info(const void *addr, bool inlined) const {
   case GDAProvider::MLX5:
     return qp.mlx5.get_laddr_info(addr, inlined);
 #endif
+#if defined(GDA_SHCA)
+  case GDAProvider::SHCA:
+    return qp.shca.get_laddr_info(addr, inlined);
+#endif
   default:
     invalid_provider();
   }
@@ -395,6 +518,10 @@ std::tuple<uintptr_t, uint32_t> QueuePairMux::get_raddr_info(const void *addr) c
 #if defined(GDA_MLX5)
   case GDAProvider::MLX5:
     return qp.mlx5.get_raddr_info(addr);
+#endif
+#if defined(GDA_SHCA)
+  case GDAProvider::SHCA:
+    return qp.shca.get_raddr_info(addr);
 #endif
   default:
     invalid_provider();
@@ -447,6 +574,10 @@ __host__ __device__ __forceinline__ constexpr bool QueuePairMux::can_inline(size
     case GDAProvider::MLX5:
       return QueuePairMLX5::can_inline<provider_op<Op, QueuePairMLX5>()>(size);
 #endif
+#if defined(GDA_SHCA)
+    case GDAProvider::SHCA:
+      return QueuePairSHCA::can_inline<provider_op<Op, QueuePairSHCA>()>(size);
+#endif
     default:
       invalid_provider();
     }
@@ -467,6 +598,10 @@ __host__ __device__ __forceinline__ T QueuePairMux::to_provider_endianness(T val
 #if defined(GDA_MLX5)
   case GDAProvider::MLX5:
     return QueuePairMLX5::to_provider_endianness<T>(val);
+#endif
+#if defined(GDA_SHCA)
+  case GDAProvider::SHCA:
+    return QueuePairSHCA::to_provider_endianness<T>(val);
 #endif
   default:
     invalid_provider();

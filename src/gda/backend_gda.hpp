@@ -235,6 +235,7 @@ class GDABackend : public Backend {
   static GDAProvider requested_provider();
 
  public:
+  static uint8_t get_inline_threshold(GDAProvider provider);
   GDAProvider get_gda_provider() const { return gda_provider; }
   bool world_proxy_sync_available() const {
     return proxy_routing_state_.world_sync_available;

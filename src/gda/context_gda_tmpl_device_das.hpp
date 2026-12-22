@@ -60,7 +60,11 @@ __device__ __forceinline__ void GDAContext::put_nbi_shared_qp(
     const uint64_t qp_group = get_next_qp_group(qp_index, pending_lanes);
     if (qp_group & (uint64_t{1} << lane_id)) {
       ActiveWFInfo wf_info(qp_index);
-      qps[qp_index].put_nbi(dest, source, length, wf_info, ring_db);
+      if (ring_db) {
+        qps[qp_index].put_nbi(dest, source, length, wf_info);
+      } else {
+        qps[qp_index].put_nbi(dest, source, length, wf_info, PostOpt{RingDB<false>});
+      }
     }
     // Continue with the remaining QP groups.
     pending_lanes &= ~qp_group;

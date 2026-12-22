@@ -84,7 +84,7 @@ option(SHCA_GENERAL_DRIVER "Build for the SHCA general driver with standard verb
 option(ASAN "Enable AddressSanitizer" ${ASAN})
 
 set(GDA_PROVIDERS "")
-foreach(gda_provider IN ITEMS IONIC BNXT MLX5)
+foreach(gda_provider IN ITEMS IONIC BNXT MLX5 SHCA)
   if(GDA_${gda_provider})
     list(APPEND GDA_PROVIDERS "${gda_provider}")
   endif()

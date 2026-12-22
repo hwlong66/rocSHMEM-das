@@ -3,6 +3,7 @@
 target_sources(
   ${PROJECT_NAME}
   PRIVATE
+    provider_gda_shca.cpp
     backend_gda_shca.cpp
     queue_pair_shca.cpp
     segment_builder_shca.cpp

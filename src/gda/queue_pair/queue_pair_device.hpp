@@ -22,6 +22,7 @@
 #include <hip/hip_runtime.h>
 
 #include "constants.hpp"
+#include "constmem.hpp"
 #include "containers/free_list.hpp"
 #include "gda/endian.hpp"
 #include "log.hpp"
@@ -70,6 +71,8 @@ class alignas(ALIGNMENT) QueuePairDevice : public QueuePairSHMEM<Provider> {
  * @{
  */
 public:
+  __device__ uint32_t* hdp_register() const { return gpuHdpReg; }
+
   /**
    * @brief Type alias for QueuePairTraits<Provider>.
    */
@@ -305,6 +308,11 @@ public:
   template <OpCode Op>
   static __host__ __device__ __forceinline__ constexpr bool can_inline(size_t size) {
     if constexpr (Op == OpCode::RDMA_WRITE) {
+#if defined(__HIP_DEVICE_COMPILE__)
+      if (!__builtin_is_constant_evaluated()) {
+        return size <= constmem.inline_threshold;
+      }
+#endif
       return size <= Traits::InlineThreshold;
     } else {
       return false;

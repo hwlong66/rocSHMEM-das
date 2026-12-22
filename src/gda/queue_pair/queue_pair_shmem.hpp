@@ -99,7 +99,7 @@ public:
    * @tparam PostOptions Options to use when posting these WQEs.
    */
   template <typename... PostOptions>
-  __device__ void put_nbi(void *dest, const void *source, size_t nelems,
+  __device__ __noinline__ void put_nbi(void *dest, const void *source, size_t nelems,
                           const ActiveWFInfo& wf_info,
                           PostOpt<PostOptions...> post_options = {}) {
     bool inlined_wqe = Provider::template can_inline<OpCode::RDMA_WRITE>(nelems);

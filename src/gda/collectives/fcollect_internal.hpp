@@ -56,10 +56,7 @@ struct FcollectByteCredits {
 };
 
 using FcollectSendCredits=FcollectByteCredits;
-class QueuePair;
 #if defined(__HIPCC__)
-__device__ bool fcollect_try_send(QueuePair *qp, void *dst, const void *src,
-                                  size_t bytes, uint64_t *ticket);
 __device__ void fcollect_release_send(size_t bytes);
 #endif
 

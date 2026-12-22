@@ -16,10 +16,12 @@ __device__ void QueuePairMLX5::post_wqe_rma_dp_single_lane(int32_t size, uintptr
   uint16_t wqe_idx = sq.post;
   uint16_t sq_idx = wqe_idx & (sq.depth - 1);
 
+  const bool inlined = opcode == static_cast<uint8_t>(OpCode::RDMA_WRITE) &&
+                       can_inline<OpCode::RDMA_WRITE>(size);
   // construct the WQE on the stack
   gda_mlx5_wqe wqe{wqe_idx, opcode, qp_num, 0,
-                   raddr, byteswap<uint32_t>(rkey), laddr, byteswap<uint32_t>(lkey),
-                   static_cast<uint32_t>(size), false};
+                   raddr, heap.rkey, laddr, heap.lkey,
+                   static_cast<uint32_t>(size), inlined};
 
   // copy to SQ
   sq.buf[sq_idx] = wqe;
@@ -47,10 +49,9 @@ __device__ void QueuePairMLX5::post_wqe_amo_dp_single_lane(int32_t size, uintptr
   uint16_t sq_idx = wqe_idx & (sq.depth - 1);
 
   // construct the WQE on the stack
-  gda_mlx5_wqe wqe{wqe_idx, opcode, qp_num, 0,
-                   raddr, byteswap<uint32_t>(rkey),
+  gda_mlx5_wqe wqe{wqe_idx, opcode, qp_num, 0, raddr, heap.rkey,
                    static_cast<uint64_t>(atomic_data), static_cast<uint64_t>(atomic_cmp),
-                   reinterpret_cast<uintptr_t>(atomic_laddr), byteswap<uint32_t>(atomic_lkey)};
+                   reinterpret_cast<uintptr_t>(atomic_laddr), atomic_lkey};
 
   // copy to SQ
   sq.buf[sq_idx] = wqe;

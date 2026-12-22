@@ -391,7 +391,7 @@ __device__ __forceinline__ long gather_admission_votes(
   for (int index = 0; index < tree.count(); ++index) {
     const int child = tree.child(index);
     ops.wait_nonzero(control + Slots::received_votes + child);
-    ops.hdp(team->get_pe_in_world(child));
+    ops.flush_hdp(team->get_pe_in_world(child));
     detail::atomic::threadfence<detail::atomic::memory_scope_system,
                                detail::atomic::memory_order_acquire>();
     if (uncached_load(control + Slots::received_votes + child) != decision)
@@ -416,7 +416,7 @@ __device__ __forceinline__ void exchange_admission_decision(
     ops.put_nbi(control + Slots::received_votes + team->my_pe,
                 control + Slots::vote, sizeof(long), peer);
     ops.wait_nonzero(control + Slots::received_control);
-    ops.hdp(peer);
+    ops.flush_hdp(peer);
     detail::atomic::threadfence<detail::atomic::memory_scope_system,
                                detail::atomic::memory_order_acquire>();
     decision = uncached_load(control + Slots::received_control);
@@ -493,7 +493,7 @@ __device__ __forceinline__ void small_read_window_wg(
     // self QP before consuming it; the probe result itself is not consumed.
     ops.flush_read_visibility(s.control + Slots::read_flush, s.rx + processed,
                               min(bytes, sizeof(long)));
-    ops.hdp(peer);
+    ops.flush_hdp(peer);
   }
   acquire_wg();
   T *output = last_round ? dest + s.offset + processed : s.partial + processed;
@@ -555,7 +555,7 @@ __device__ __forceinline__ void exchange_ring_slice_wg(
     ops.drain(right_pe);
     ops.add(ready_word(s, s.team_rank), 1, right_pe);
     ops.wait(ready_word(s, left), epoch);
-    ops.hdp(left_pe);
+    ops.flush_hdp(left_pe);
   }
   acquire_wg();
 }
@@ -876,7 +876,7 @@ __device__ __noinline__ int GDAContext::hybrid_reduce_scatter_wg_nopxn(
   ActiveWFInfo rs_wf(ctx_id_, ThreadScope::wg);
   // Execution contract:
   // - join() and write_nbi_wg(): every lane in the invoking WG participates.
-  // - wait/wait_nonzero/drain/hdp/put_nbi/read_nbi/add: WG leader only.
+  // - wait/wait_nonzero/drain/flush_hdp/put_nbi/read_nbi/add: WG leader only.
   // - flush_read_visibility/flush_legacy_put_visibility: WG leader only.
   // - complete_qp: distinct QP per lane; complete_ipc: WG leader only.
   // - fence(): orders the calling lane's stores; publish_wg calls it on all lanes.
@@ -971,10 +971,10 @@ __device__ __noinline__ int GDAContext::hybrid_reduce_scatter_wg_nopxn(
     }
 
     // Flush the receiving GPU's HDP when available. Does not wait for RDMA;
-    // callers must establish completion/readiness before hdp and acquire_wg.
-    __device__ __forceinline__ void hdp(int pe) const {
+    // callers must establish completion/readiness before flush_hdp and acquire_wg.
+    __device__ __forceinline__ void flush_hdp(int pe) const {
       if (mapped_slot(pe) >= 0) return;
-      uint32_t *reg = ctx.qps[qp(pe)].gpuHdpReg;
+      uint32_t *reg = ctx.qps[qp(pe)].hdp_register();
       if (reg) __hip_atomic_store(reg, uint32_t{1}, __ATOMIC_SEQ_CST, __HIP_MEMORY_SCOPE_SYSTEM);
     }
     __device__ __forceinline__ void put_nbi(void *dst, const void *src, size_t bytes, int pe) const {
@@ -991,8 +991,7 @@ __device__ __noinline__ int GDAContext::hybrid_reduce_scatter_wg_nopxn(
     }
     __device__ __forceinline__ void add(long *word, long delta, int pe) const {
       auto &q = ctx.qps[qp(pe)];
-      auto [address, key] = q.get_raddr_info(word);
-      q.atomic_add(reinterpret_cast<void *>(address), key, delta, wf);
+      q.atomic_add(word, delta, wf);
     }
   } ops{*this, team_obj, rs_wf};
   // QP count is a context construction invariant. Check before the team's
@@ -1076,7 +1075,7 @@ __device__ __noinline__ int GDAContext::hybrid_reduce_scatter_wg_nopxn(
         internal_putmem(p_sync + node_id, p_sync + node_id, sizeof(*p_sync), right_pe, signal_qp, wf_info);
         p_sync[node_id] = ROCSHMEM_SYNC_VALUE;
         wait_until(p_sync + left_node, ROCSHMEM_CMP_EQ, 1L);
-        ops.hdp(left_pe);
+        ops.flush_hdp(left_pe);
       }
       reduce_scatter_nopxn::acquire_wg();
 

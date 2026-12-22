@@ -453,7 +453,7 @@ class GDAContext : public Context {
   __device__ bool alltoallmem_wave_pxn(rocshmem_team_t team, void *dst,
       const void *src, int bytes);
   template <typename T, ROCSHMEM_OP Op, bool ReduceScatter>
-  __device__ bool reduce_wave_pxn(rocshmem_team_t team, T *dst,
+  __device__ __noinline__ bool reduce_wave_pxn(rocshmem_team_t team, T *dst,
       const T *src, int nelems);
 
   template <ThreadScope Scope>
@@ -1048,7 +1048,7 @@ class GDAContext : public Context {
                                    const size_t* boundary, int ndim, int root);
 
   template <typename T, ROCSHMEM_OP Op>
-  __device__ int tile_reduce_typed_wave(rocshmem_team_t team, void* dst_data,
+  __device__ __noinline__ int tile_reduce_typed_wave(rocshmem_team_t team, void* dst_data,
                                         const void* src_data,
                                         const size_t* dst_strides,
                                         const size_t* src_strides,

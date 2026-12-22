@@ -287,16 +287,14 @@ __device__ __noinline__ bool GDAContext::try_fcollectmem_same_slot_wg_nopxn(
         fcollect_store(reinterpret_cast<long *>(ctx.get_local_ptr(dst, slot)), value);
       } else {
         const int qp = ctx.get_team_qp_index(team, peer);
-        auto [address, key] = ctx.qps[qp].get_raddr_info(dst);
-        ctx.qps[qp].atomic_cas_nofetch(reinterpret_cast<void *>(address), key, value, 0, wf);
+        ctx.qps[qp].atomic_compare_swap_nofetch(dst, 0, value, wf);
       }
     }
     // Ready prefixes accumulate across batches and bank reuse. Publish the
     // newly completed slice count, matching MLX5's per-slice ADD semantics.
     __device__ __forceinline__ void publish_ready(long *dst, long delta, int peer) const {
       auto &q = ctx.qps[ctx.get_team_qp_index(team, peer)];
-      auto [address, key] = q.get_raddr_info(dst);
-      q.atomic_add(reinterpret_cast<void *>(address), key, delta, wf);
+      q.atomic_add(dst, delta, wf);
     }
     __device__ __forceinline__ void drain(int peer) const {
       int slot = -1;
@@ -410,7 +408,7 @@ __device__ __noinline__ bool GDAContext::try_fcollectmem_same_slot_wg_nopxn(
               const size_t off = offset_bytes + k * slice_bytes;
               char *out = static_cast<char *>(dst) + static_cast<size_t>(me) * rank_bytes + off;
               qps[get_team_qp_index(team, peer)].put_nbi(
-                  out, static_cast<const char *>(src) + off, bytes, wf_info, true);
+                  out, static_cast<const char *>(src) + off, bytes, wf_info, PostOpt{RingDB<true>});
             },
             [&] __device__ () { ops.drain(peer); },
             [&] __device__ (size_t prefix) {

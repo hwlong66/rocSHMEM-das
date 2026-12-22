@@ -52,6 +52,7 @@ struct constmem_t {
   bool proxy_route_round_robin;  // Skip actual-owner preference for PXN data routes.
   bool pxn_enabled;  // Enforce configured NIC compatibility when DISABLE_PXN=0.
   bool proxy_network_planes_enabled;
+  uint8_t inline_threshold;  // Effective RDMA WRITE inline limit in bytes.
   // [NIC-name ID] -> canonical plane ID; -1 excludes an unlisted NIC.
   int proxy_nic_plane_ids[ROCSHMEM_PROXY_MAX_NIC_NAMES];
   bool world_proxy_sync_available;  // Host-validated WORLD proxy sync layout is available.
