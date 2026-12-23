@@ -137,8 +137,8 @@ __device__ __forceinline__ void publish_wg(const Ops &ops) {
 
 __device__ __forceinline__ void acquire_wg() {
   __syncthreads();
-  detail::atomic::threadfence<detail::atomic::memory_scope_system,
-                             detail::atomic::memory_order_acquire>();
+  detail::atomic::threadfence<detail::atomic::memory_scope::system,
+                             detail::atomic::memory_order::acquire>();
 }
 
 template <typename T>
@@ -392,8 +392,8 @@ __device__ __forceinline__ long gather_admission_votes(
     const int child = tree.child(index);
     ops.wait_nonzero(control + Slots::received_votes + child);
     ops.flush_hdp(team->get_pe_in_world(child));
-    detail::atomic::threadfence<detail::atomic::memory_scope_system,
-                               detail::atomic::memory_order_acquire>();
+    detail::atomic::threadfence<detail::atomic::memory_scope::system,
+                               detail::atomic::memory_order::acquire>();
     if (uncached_load(control + Slots::received_votes + child) != decision)
       decision = -1;
   }
@@ -417,8 +417,8 @@ __device__ __forceinline__ void exchange_admission_decision(
                 control + Slots::vote, sizeof(long), peer);
     ops.wait_nonzero(control + Slots::received_control);
     ops.flush_hdp(peer);
-    detail::atomic::threadfence<detail::atomic::memory_scope_system,
-                               detail::atomic::memory_order_acquire>();
+    detail::atomic::threadfence<detail::atomic::memory_scope::system,
+                               detail::atomic::memory_order::acquire>();
     decision = uncached_load(control + Slots::received_control);
   }
   store(control + Slots::decision_source, decision);
