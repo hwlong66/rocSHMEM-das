@@ -67,24 +67,43 @@ template <memory_scope scope = memory_scope::system,
           memory_order order = memory_order::seq_cst, typename T>
 __host__ __device__
 T load(const T* address) {
-  return __scoped_atomic_load_n(address, static_cast<int>(order),
-                                static_cast<int>(scope));
+  if constexpr (std::is_floating_point_v<T>) {
+    T result;
+    __scoped_atomic_load(address, &result, static_cast<int>(order),
+                         static_cast<int>(scope));
+    return result;
+  } else {
+    return __scoped_atomic_load_n(address, static_cast<int>(order),
+                                  static_cast<int>(scope));
+  }
 }
 
 template <memory_scope scope = memory_scope::system,
           memory_order order = memory_order::seq_cst, typename T>
 __host__ __device__
 void store(T* address, type_identity_t<T> value) {
-  return __scoped_atomic_store_n(address, value, static_cast<int>(order),
-                                 static_cast<int>(scope));
+  if constexpr (std::is_floating_point_v<T>) {
+    __scoped_atomic_store(address, &value, static_cast<int>(order),
+                          static_cast<int>(scope));
+  } else {
+    return __scoped_atomic_store_n(address, value, static_cast<int>(order),
+                                   static_cast<int>(scope));
+  }
 }
 
 template <memory_scope scope = memory_scope::system,
           memory_order order = memory_order::seq_cst, typename T>
 __host__ __device__
 T exchange(T* obj, type_identity_t<T> desired) {
-  return __scoped_atomic_exchange_n(obj, desired, static_cast<int>(order),
-                                    static_cast<int>(scope));
+  if constexpr (std::is_floating_point_v<T>) {
+    T result;
+    __scoped_atomic_exchange(obj, &desired, &result, static_cast<int>(order),
+                             static_cast<int>(scope));
+    return result;
+  } else {
+    return __scoped_atomic_exchange_n(obj, desired, static_cast<int>(order),
+                                      static_cast<int>(scope));
+  }
 }
 
 template <memory_scope scope   = memory_scope::system,
@@ -175,8 +194,32 @@ T fetch_min(T* obj, type_identity_t<T> arg) {
 template <memory_scope scope = memory_scope::system,
           memory_order order = memory_order::seq_cst>
 __device__ __forceinline__ void threadfence() {
+#if __has_builtin(__scoped_atomic_thread_fence)
   __scoped_atomic_thread_fence(static_cast<int>(order),
                                static_cast<int>(scope));
+#else
+  // The fallback fence requires literal memory orders and scope strings.
+  #define ROCSHMEM_DISPATCH_FENCE_ORDER(SCOPE_STR) \
+    if constexpr (order == memory_order::acquire || order == memory_order::consume) \
+      __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, SCOPE_STR); \
+    else if constexpr (order == memory_order::release) \
+      __builtin_amdgcn_fence(__ATOMIC_RELEASE, SCOPE_STR); \
+    else if constexpr (order == memory_order::acq_rel) \
+      __builtin_amdgcn_fence(__ATOMIC_ACQ_REL, SCOPE_STR); \
+    else \
+      __builtin_amdgcn_fence(__ATOMIC_SEQ_CST, SCOPE_STR)
+  if constexpr (order != memory_order::relaxed) {
+    if constexpr (scope == memory_scope::system)
+      ROCSHMEM_DISPATCH_FENCE_ORDER("");
+    else if constexpr (scope == memory_scope::single ||
+                       scope == memory_scope::wavefront ||
+                       scope == memory_scope::workgroup)
+      ROCSHMEM_DISPATCH_FENCE_ORDER("workgroup");
+    else
+      ROCSHMEM_DISPATCH_FENCE_ORDER("agent");
+  }
+  #undef ROCSHMEM_DISPATCH_FENCE_ORDER
+#endif
 }
 
 } // namespace atomic
