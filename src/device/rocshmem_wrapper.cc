@@ -711,25 +711,19 @@ WRAP_CTX_RMA_EXTENDED(unsigned long long, ulonglong)
 
 // @@ BEGIN_GROUP_E
 
-#define WRAP_RMA_DP_AND_COLLECTIVES(T, TNAME)                                 \
+#define WRAP_RMA_DP_AND_COLLECTIVES(T, TNAME)                                \
   ROCSHMEM_DEVICE_API void rocshmem_ctx_##TNAME##_broadcast_wg(              \
       rocshmem_ctx_t ctx, rocshmem_team_t team, T *dest, const T *source,    \
-      int nelem, int pe_root) {                                               \
+      int nelem, int pe_root) {                                              \
     rocshmem::rocshmem_ctx_##TNAME##_broadcast_wg(                           \
-        ctx, team, dest, source, nelem, pe_root);                             \
-  }                                                                            \
-  ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_broadcast_wg(                   \
-      rocshmem_team_t team, T *dest, const T *source, int nelem,             \
-      int pe_root) {                                                          \
-    rocshmem::rocshmem_##TNAME##_broadcast_wg(                                \
-        team, dest, source, nelem, pe_root);                                  \
-  }                                                                           \
+        ctx, team, dest, source, nelem, pe_root);                            \
+  }                                                                          \
   ROCSHMEM_DEVICE_API void rocshmem_ctx_##TNAME##_alltoall_wg(               \
       rocshmem_ctx_t ctx, rocshmem_team_t team, T *dest, const T *source,    \
-      int nelem) {                                                            \
+      int nelem) {                                                           \
     rocshmem::rocshmem_ctx_##TNAME##_alltoall_wg(                            \
-        ctx, team, dest, source, nelem);                                      \
-  }                                                                            \
+        ctx, team, dest, source, nelem);                                     \
+  }                                                                          \
   ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_alltoall_wg(                   \
       rocshmem_team_t team, T *dest, const T *source, int nelem) {           \
     rocshmem::rocshmem_##TNAME##_alltoall_wg(                                \
@@ -738,16 +732,16 @@ WRAP_CTX_RMA_EXTENDED(unsigned long long, ulonglong)
   ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_alltoallv_wg(                  \
       rocshmem_team_t team, T *dest, const size_t dest_nelems[],             \
       const size_t dest_displs[], T *source, const size_t source_nelems[],   \
-      const size_t source_displs[]) {                                         \
+      const size_t source_displs[]) {                                        \
     rocshmem::rocshmem_##TNAME##_alltoallv_wg(                               \
-        team, dest, dest_nelems, dest_displs, source, source_nelems,          \
-        source_displs);                                                       \
-  }                                                                            \
+        team, dest, dest_nelems, dest_displs, source, source_nelems,         \
+        source_displs);                                                      \
+  }                                                                          \
   ROCSHMEM_DEVICE_API void rocshmem_ctx_##TNAME##_fcollect_wg(               \
       rocshmem_ctx_t ctx, rocshmem_team_t team, T *dest, const T *source,    \
-      int nelem) {                                                            \
+      int nelem) {                                                           \
     rocshmem::rocshmem_ctx_##TNAME##_fcollect_wg(                            \
-        ctx, team, dest, source, nelem);                                      \
+        ctx, team, dest, source, nelem);                                     \
   }
 
 #define WRAP_ALL_RMA_EXTRAS(T, TNAME) WRAP_RMA_DP_AND_COLLECTIVES(T, TNAME)
@@ -1363,7 +1357,7 @@ ROCSHMEM_DEVICE_API int rocshmem_alltoallmem_wave(
 ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_broadcast_wg(                   \
     rocshmem_team_t team, T *dest, const T *source, int nelems,             \
     int pe_root) {                                                          \
-  rocshmem_ctx_##TNAME##_broadcast_wg(                                      \
+  rocshmem::rocshmem_ctx_##TNAME##_broadcast_wg(                            \
       rocshmem::ROCSHMEM_CTX_DEFAULT, team, dest, source, nelems, pe_root); \
 }
 
