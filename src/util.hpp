@@ -433,7 +433,6 @@ constexpr bool is_blocking(MemcpyKind k) {
   return k == MemcpyKind::PutBlocking || k == MemcpyKind::GetBlocking;
 }
 
-#if 0
 // Whenever LoadPolicy/StorePolicy isn't Standard, the tail loop's
 // AsmAccess::load/store (assembly.hpp) require dst/src to be genuine global
 // addresses (symmetric heap, or an IPC/RDMA-mapped remote of it).
@@ -579,11 +578,21 @@ __device__ __forceinline__ void copy_aligned_body(uint8_t* dst, uint8_t* src,
   }
 }
 
+template <MemcpyKind Kind>
+__device__ __forceinline__ void memcpy_lane_legacy(void* dst, void* src, size_t size);
+template <MemcpyKind Kind>
+__device__ __forceinline__ void memcpy_wave_legacy(void* dst, void* src, size_t size);
+template <MemcpyKind Kind>
+__device__ __forceinline__ void memcpy_wg_legacy(void* dst, void* src, size_t size);
+
 // ==============================================================================
 // LANE, WAVE, AND WG IMPLEMENTATIONS
 // ==============================================================================
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_lane(void* dst, void* src, size_t size) {
+  // Use the legacy copy to avoid the IPC throughput regression.
+  return memcpy_lane_legacy<Kind>(dst, src, size);
+
   if (size == 0) return;
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
@@ -622,6 +631,9 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 // dst/src and only differs by wave_tid/wave_size
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wave(void* dst, void* src, size_t size) {
+  // Use the legacy copy to avoid the IPC throughput regression.
+  return memcpy_wave_legacy<Kind>(dst, src, size);
+
   if (size == 0) return;
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
@@ -647,6 +659,9 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
 [[maybe_unused]] __device__ __forceinline__ void memcpy_wg(void* dst, void* src,
                                                              size_t size) {
+  // Use the legacy copy to avoid the IPC throughput regression.
+  return memcpy_wg_legacy<Kind>(dst, src, size);
+
   if (size == 0) return;
 
   constexpr CachePolicy LP = is_put(Kind) ? CachePolicy::Standard : CachePolicy::SystemScope;
@@ -668,10 +683,9 @@ template <MemcpyKind Kind = MemcpyKind::Put, int Unroll = 8>
     }
   }
 }
-#endif  // 0
 
 template <MemcpyKind Kind = MemcpyKind::Put>
-[[maybe_unused]] __device__ __forceinline__ void memcpy_lane(void* dst, void* src, size_t size) {
+[[maybe_unused]] __device__ __forceinline__ void memcpy_lane_legacy(void* dst, void* src, size_t size) {
   uint8_t* dst_bytes{static_cast<uint8_t*>(dst)};
   uint8_t* src_bytes{static_cast<uint8_t*>(src)};
 
@@ -690,7 +704,7 @@ template <MemcpyKind Kind = MemcpyKind::Put>
 }
 
 template <MemcpyKind Kind = MemcpyKind::Put>
-[[maybe_unused]] __device__ __forceinline__ void memcpy_wg(void* dst, void* src, size_t size) {
+[[maybe_unused]] __device__ __forceinline__ void memcpy_wg_legacy(void* dst, void* src, size_t size) {
   int thread_id{get_flat_block_id()};
   int block_size{get_flat_block_size()};
 
@@ -732,7 +746,7 @@ template <MemcpyKind Kind = MemcpyKind::Put>
 }
 
 template <MemcpyKind Kind = MemcpyKind::Put>
-[[maybe_unused]] __device__ __forceinline__ void memcpy_wave(void* dst, void* src, size_t size) {
+[[maybe_unused]] __device__ __forceinline__ void memcpy_wave_legacy(void* dst, void* src, size_t size) {
   int wave_tid = get_flat_block_id() % WF_SIZE;
   int wave_size{wave_SZ()};
 

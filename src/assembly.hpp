@@ -742,7 +742,6 @@ __device__ __forceinline__ void get_asm([[maybe_unused]] uint8_t* src,
 // ==============================================================================
 // BUFFER RESOURCE INTRINSICS
 // ==============================================================================
-#if 0
 using i32x4_t = int32_t __attribute__((ext_vector_type(4)));
 
 __device__ __uint128_t llvm_amdgcn_raw_buffer_load_b128(
@@ -1769,8 +1768,6 @@ __device__ __forceinline__ void wait_on_vmem_and_lds([[maybe_unused]] int waits)
   }
 #endif
 }
-
-#endif // 0
 
 }  // namespace rocshmem
 
