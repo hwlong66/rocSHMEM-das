@@ -75,7 +75,7 @@ option(MONOLITHIC_PACKAGE "Build all components into a single package" ON)
 # Limit this control to final native executable device links. The HIP-wide
 # HIP_CLANG_NUM_PARALLEL_JOBS control also changes compilation options.
 set(ROCSHMEM_NATIVE_LINK_JOBS "31" CACHE STRING
-    "Number of parallel jobs for final executable device links (maps to --offload-jobs)")
+    "Number of parallel jobs for final executable device links (maps to -parallel-jobs)")
 if(NOT ROCSHMEM_NATIVE_LINK_JOBS MATCHES "^[1-9][0-9]*$")
   message(FATAL_ERROR "ROCSHMEM_NATIVE_LINK_JOBS must be a positive integer")
 endif()
@@ -86,17 +86,17 @@ function(_rocshmem_set_native_link_jobs target)
   endif()
   if(NOT HIP_CLANG_SUPPORTS_PARALLEL_JOBS)
     message(WARNING
-      "HIP --offload-jobs is unavailable; linking ${target} with one device-link job")
+      "HIP -parallel-jobs is unavailable; linking ${target} with one device-link job")
     return()
   endif()
   if(DEFINED HIP_CLANG_NUM_PARALLEL_JOBS AND HIP_CLANG_NUM_PARALLEL_JOBS GREATER 1)
     message(WARNING
-      "HIP_CLANG_NUM_PARALLEL_JOBS already sets --offload-jobs; "
+      "HIP_CLANG_NUM_PARALLEL_JOBS already sets -parallel-jobs; "
       "skipping ROCSHMEM_NATIVE_LINK_JOBS for ${target}")
     return()
   endif()
   target_link_options(${target} PRIVATE
-    "--offload-jobs=${ROCSHMEM_NATIVE_LINK_JOBS}")
+    "-parallel-jobs=${ROCSHMEM_NATIVE_LINK_JOBS}")
 endfunction()
 
 option(BUILD_CTESTS "Register tests with CTest for tier-based execution" ON)
