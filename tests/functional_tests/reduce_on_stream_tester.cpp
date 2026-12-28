@@ -76,7 +76,7 @@ ReduceOnStreamTester<T>::ReduceOnStreamTester(TesterArguments args)
 
   num_streams = args.num_wgs;
 
-  buf_elems = (args.max_msg_size / sizeof(T)) * n_pes * num_streams;
+  buf_elems = (args.max_msg_size / sizeof(T)) * num_streams;
 
   source_buf = static_cast<T *>(alloc_test_buffer(buf_elems * sizeof(T), args.local_buf_type));
   dest_buf   = static_cast<T *>(alloc_test_buffer(buf_elems * sizeof(T)));
@@ -166,8 +166,8 @@ void ReduceOnStreamTester<T>::launchKernel([[maybe_unused]] dim3 gridSize,
 
   for (int i = 0; i < args.skip; i++) {
     for (int s = 0; s < num_streams; s++) {
-      T *wg_source = source_buf + s * n_pes * nreduce;
-      T *wg_dest   = dest_buf   + s * n_pes * nreduce;
+      T *wg_source = source_buf + s * nreduce;
+      T *wg_dest   = dest_buf   + s * nreduce;
       CHECKROCSHMEM(reduce_on_stream_sum<T>(ctxs[s], team_world_dup[s],
                                            wg_dest, wg_source, nreduce,
                                            streams[s]));
@@ -182,8 +182,8 @@ void ReduceOnStreamTester<T>::launchKernel([[maybe_unused]] dim3 gridSize,
       if (i == 0)
         CHECK_HIP(hipEventRecord(start_events_timed[s], streams[s]));
 
-      T *wg_source = source_buf + s * n_pes * nreduce;
-      T *wg_dest   = dest_buf   + s * n_pes * nreduce;
+      T *wg_source = source_buf + s * nreduce;
+      T *wg_dest   = dest_buf   + s * nreduce;
       CHECKROCSHMEM(reduce_on_stream_sum<T>(ctxs[s], team_world_dup[s],
                                            wg_dest, wg_source, nreduce,
                                            streams[s]));
@@ -201,7 +201,7 @@ template <typename T>
 void ReduceOnStreamTester<T>::verifyResults(size_t size) {
   T expected = static_cast<T>(n_pes);
   for (int s = 0; s < num_streams; s++) {
-    T *wg_dest = dest_buf + s * n_pes * (size / sizeof(T));
+    T *wg_dest = dest_buf + s * (size / sizeof(T));
     for (size_t i = 0; i < size / sizeof(T); i++) {
       if (static_cast<float>(wg_dest[i]) != static_cast<float>(expected)) {
         fprintf(stderr,
