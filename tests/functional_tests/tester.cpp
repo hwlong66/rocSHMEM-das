@@ -302,6 +302,13 @@ Tester::~Tester() {
 #define PUSH_TESTER(...) \
   testers.push_back([args]() -> Tester* { return new __VA_ARGS__; })
 
+// Break out of the enclosing switch after registering the single tester.
+#define PUSH_SINGLE_TESTER_BREAK(...) \
+  if (args.single_instance) {         \
+    PUSH_TESTER(__VA_ARGS__);         \
+    break;                            \
+  }
+
 std::vector<TesterFactory> Tester::create(TesterArguments args) {
   int rank = args.myid;
   std::vector<TesterFactory> testers;
@@ -554,10 +561,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
       break;
     case TeamBroadcastTestType: {
       test_name = "Team Broadcast Test";
-      if (args.single_instance) {
-        testers.push_back(new TeamBroadcastTester<float>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(TeamBroadcastTester<float>(args));
       // Full mode: push all 13 compiled types via the full list.
       // Minimal mode: push the original 7-type subset.
       // Custom mode: push any requested type from the full compiled set.
@@ -585,10 +589,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case BroadcastWaveTestType: {
       test_name = "Broadcast Wave Test";
-      if (args.single_instance) {
-        testers.push_back(new BroadcastWaveTester<float>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(BroadcastWaveTester<float>(args));
       #define PUSH_BWAVE(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(BroadcastWaveTester<T>(args));
@@ -650,15 +651,15 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
       break;
     case TeamAlltoallvOnStreamTestType:
       test_name = "Alltoallv_On_Stream";
-      testers.push_back(new TeamAlltoallvOnStreamTester(args));
+      PUSH_TESTER(TeamAlltoallvOnStreamTester(args));
       break;
     case TeamReduceScatterOnStreamTestType:
       test_name = "Reduce_Scatter_On_Stream";
-      testers.push_back(new TeamReduceScatterOnStreamTester(args));
+      PUSH_TESTER(TeamReduceScatterOnStreamTester(args));
       break;
     case TeamFCollectOnStreamTestType:
       test_name = "FCollect_On_Stream";
-      testers.push_back(new TeamFcollectOnStreamTester(args));
+      PUSH_TESTER(TeamFcollectOnStreamTester(args));
       break;
     case AllToAllWaveTestType: {
       test_name = "AllToAll Wave Test";
@@ -840,10 +841,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
       break;
     case TeamFCollectTestType: {
       test_name = "Fcollect Test";
-      if (args.single_instance) {
-        testers.push_back(new TeamFcollectTester<float>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(TeamFcollectTester<float>(args));
       #define PUSH_FCOL(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(TeamFcollectTester<T>(args));
@@ -868,10 +866,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case FcollectWaveTestType: {
       test_name = "Fcollect Wave Test";
-      if (args.single_instance) {
-        testers.push_back(new FcollectWaveTester<float>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(FcollectWaveTester<float>(args));
       #define PUSH_FWAVE(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(FcollectWaveTester<T>(args));
@@ -896,10 +891,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_FAddTestType: {
       test_name = "AMO Fetch_Add";
-      if (args.single_instance) {
-        testers.push_back(new AMOStandardTester<long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOStandardTester<long long>(args));
       #define PUSH_AMO_STD(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOStandardTester<T>(args));
@@ -919,10 +911,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_FIncTestType: {
       test_name = "AMO Fetch_Inc";
-      if (args.single_instance) {
-        testers.push_back(new AMOStandardTester<long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOStandardTester<long long>(args));
       #define PUSH_AMO_STD(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOStandardTester<T>(args));
@@ -942,10 +931,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_FetchTestType: {
       test_name = "AMO Fetch";
-      if (args.single_instance) {
-        testers.push_back(new AMOExtendedTester<long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOExtendedTester<long long>(args));
       #define PUSH_AMO_EXT(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOExtendedTester<T>(args));
@@ -965,10 +951,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_FCswapTestType: {
       test_name = "AMO Fetch_CSWAP";
-      if (args.single_instance) {
-        testers.push_back(new AMOStandardTester<long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOStandardTester<long long>(args));
       #define PUSH_AMO_STD(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOStandardTester<T>(args));
@@ -988,10 +971,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_AddTestType: {
       test_name = "AMO Add";
-      if (args.single_instance) {
-        testers.push_back(new AMOStandardTester<long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOStandardTester<long long>(args));
       #define PUSH_AMO_STD(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOStandardTester<T>(args));
@@ -1011,10 +991,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_SetTestType: {
       test_name = "AMO Set";
-      if (args.single_instance) {
-        testers.push_back(new AMOExtendedTester<long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOExtendedTester<long long>(args));
       #define PUSH_AMO_EXT(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOExtendedTester<T>(args));
@@ -1034,10 +1011,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_SwapTestType: {
       test_name = "AMO Swap";
-      if (args.single_instance) {
-        testers.push_back(new AMOExtendedTester<long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOExtendedTester<long long>(args));
       #define PUSH_AMO_EXT(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOExtendedTester<T>(args));
@@ -1057,10 +1031,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_FetchAndTestType: {
       test_name = "AMO Fetch And";
-      if (args.single_instance) {
-        testers.push_back(new AMOBitwiseTester<unsigned long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOBitwiseTester<unsigned long long>(args));
       #define PUSH_AMO_BIT(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOBitwiseTester<T>(args));
@@ -1080,10 +1051,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_AndTestType: {
       test_name = "AMO And";
-      if (args.single_instance) {
-        testers.push_back(new AMOBitwiseTester<unsigned long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOBitwiseTester<unsigned long long>(args));
       #define PUSH_AMO_BIT(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOBitwiseTester<T>(args));
@@ -1103,10 +1071,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_FetchOrTestType: {
       test_name = "AMO Fetch Or";
-      if (args.single_instance) {
-        testers.push_back(new AMOBitwiseTester<unsigned long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOBitwiseTester<unsigned long long>(args));
       #define PUSH_AMO_BIT(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOBitwiseTester<T>(args));
@@ -1126,10 +1091,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_OrTestType: {
       test_name = "AMO Or";
-      if (args.single_instance) {
-        testers.push_back(new AMOBitwiseTester<unsigned long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOBitwiseTester<unsigned long long>(args));
       #define PUSH_AMO_BIT(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOBitwiseTester<T>(args));
@@ -1149,10 +1111,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_FetchXorTestType: {
       test_name = "AMO Fetch Xor";
-      if (args.single_instance) {
-        testers.push_back(new AMOBitwiseTester<unsigned long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOBitwiseTester<unsigned long long>(args));
       #define PUSH_AMO_BIT(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOBitwiseTester<T>(args));
@@ -1172,10 +1131,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_XorTestType: {
       test_name = "AMO Xor";
-      if (args.single_instance) {
-        testers.push_back(new AMOBitwiseTester<unsigned long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOBitwiseTester<unsigned long long>(args));
       #define PUSH_AMO_BIT(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOBitwiseTester<T>(args));
@@ -1195,10 +1151,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
     }
     case AMO_IncTestType: {
       test_name = "AMO Inc";
-      if (args.single_instance) {
-        testers.push_back(new AMOStandardTester<long long>(args));
-        break;
-      }
+      PUSH_SINGLE_TESTER_BREAK(AMOStandardTester<long long>(args));
       #define PUSH_AMO_STD(T, name) \
         if (args.type_coverage == TypeCoverage::Full || args.type_enabled(name)) \
           PUSH_TESTER(AMOStandardTester<T>(args));
@@ -1363,19 +1316,19 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
       break;
     case DefaultCtx_WAVEPutNBI_DPTestType:
       test_name = "Default CTX Non-Blocking Wave Dp Put";
-      testers.push_back(new WaveDpPrimitiveTester<signed char>(args));
+      PUSH_TESTER(WaveDpPrimitiveTester<signed char>(args));
       break;
     case WAVEPutNBI_DPTestType:
       test_name = "Non-Blocking Wave Dp Put";
-      testers.push_back(new WaveDpPrimitiveTester<signed char>(args));
+      PUSH_TESTER(WaveDpPrimitiveTester<signed char>(args));
       break;
     case DefaultCtx_AMO_Add_DPTestType:
       test_name = "Default CTX AMO Dp Add";
-      testers.push_back(new AMODpStandardTester<long long>(args));
+      PUSH_TESTER(AMODpStandardTester<long long>(args));
       break;
     case AMO_Add_DPTestType:
       test_name = "AMO Dp Add";
-      testers.push_back(new AMODpStandardTester<long long>(args));
+      PUSH_TESTER(AMODpStandardTester<long long>(args));
     case SignalAddTestType:
       test_name = "Signal Add";
       PUSH_TESTER(SignalingOperationsTester(args));
@@ -1819,6 +1772,7 @@ std::vector<TesterFactory> Tester::create(TesterArguments args) {
   return testers;
 }
 
+#undef PUSH_SINGLE_TESTER_BREAK
 #undef PUSH_TESTER
 
 void Tester::execute() {
