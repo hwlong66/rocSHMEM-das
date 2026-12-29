@@ -32,16 +32,10 @@ static_assert(kReadWindowSlices > 0 && kReadWindowSlices <= 2);
 
 template <typename T>
 struct alignas(kVectorBytes) Pack {
-  // HIP half types are wrappers and may not satisfy std::is_arithmetic.
-  static_assert(std::is_same_v<T, __half> ||
-#if !(HIP_VERSION_MAJOR == 7 && (HIP_VERSION_MINOR == 16 || HIP_VERSION_MINOR == 17))
-                std::is_same_v<T, __hip_bfloat16> ||
-#endif
-                std::is_arithmetic_v<T>, "RS requires an arithmetic or supported HIP half type");
-  static_assert(std::is_trivially_copyable_v<T>);
-  static_assert(sizeof(T) == 1 || sizeof(T) == 2 ||
-                sizeof(T) == 4 || sizeof(T) == 8,
-                "RS supports 1-, 2-, 4- and 8-byte elements");
+  static_assert(std::is_arithmetic_v<T> && std::is_trivially_copyable_v<T>,
+                "RS requires a trivially copyable arithmetic element type");
+  static_assert(sizeof(T) == 2 || sizeof(T) == 4 || sizeof(T) == 8,
+                "RS supports 2-, 4- and 8-byte elements");
   static_assert(kVectorBytes % sizeof(T) == 0);
   static constexpr int width = kVectorBytes / sizeof(T);
   T value[width];
@@ -80,13 +74,11 @@ __device__ __forceinline__ T load_uncached(const T *source) {
 template <typename Value>
 __device__ __forceinline__ void store_system(void *destination, const Value &value) {
   static_assert(std::is_trivially_copyable_v<Value>);
-  static_assert(sizeof(Value) == 1 || sizeof(Value) == 2 ||
-                sizeof(Value) == 4 || sizeof(Value) == 8 ||
-                sizeof(Value) == kVectorBytes);
-  using Bits = std::conditional_t<sizeof(Value) == 1, int8_t,
-      std::conditional_t<sizeof(Value) == 2, int16_t,
+  static_assert(sizeof(Value) == 2 || sizeof(Value) == 4 ||
+                sizeof(Value) == 8 || sizeof(Value) == kVectorBytes);
+  using Bits = std::conditional_t<sizeof(Value) == 2, int16_t,
       std::conditional_t<sizeof(Value) == 4, int32_t,
-      std::conditional_t<sizeof(Value) == 8, int64_t, __int128_t>>>>;
+      std::conditional_t<sizeof(Value) == 8, int64_t, __int128_t>>>;
   Bits bits = __builtin_bit_cast(Bits, value);
 #if defined(__gfx936__) || defined(__gfx938__)
   if constexpr (sizeof(Value) == kVectorBytes) {
