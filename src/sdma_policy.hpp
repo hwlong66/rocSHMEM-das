@@ -53,6 +53,13 @@ class SdmaImpl {
   // Device resources - 2D array: [shm_size * numChannels]
   // Index as: deviceHandles_d[local_pe * numChannels + sdmaChannel]
   sdma_anvil::SdmaQueueDeviceHandle** deviceHandles_d{nullptr};
+#if defined(USE_DAS)
+  sdma_anvil::SdmaQueueDeviceHandle* dasHandles{nullptr};
+  uint64_t dasAgent{0};
+  // Context-local high water marks use exactly the same indices as sdmaDirty.
+  // A physical queue may be shared by multiple peers and contexts.
+  uint64_t dasSequence[64]{};
+#endif
   int shm_size{0};
   int my_pe{0};
   int local_rank{0};
@@ -60,6 +67,29 @@ class SdmaImpl {
   // Host initialization (called from IpcOnImpl::ipcHostInit)
   __host__ void sdmaHostInit(int pe, int num_pes, int local_rank);
   __host__ void sdmaHostStop();
+
+  template <MemcpyKind Kind>
+  __device__ bool useSdma(size_t bytes, int pe) const {
+    if (!sdmaEnabled || !bytes || bytes < sdmaThreshold) return false;
+#if defined(USE_DAS)
+    if (dasHandles) return pe != local_rank && is_put(Kind);
+#endif
+    return true;
+  }
+
+  __device__ void waitChannel(int idx) {
+    auto* handle = deviceHandles_d[idx];
+    if (!handle) return;
+#if defined(USE_DAS)
+    if (dasHandles) {
+      const auto target = __hip_atomic_load(&dasSequence[idx], __ATOMIC_ACQUIRE,
+                                            __HIP_MEMORY_SCOPE_AGENT);
+      sdma_anvil::wait_das(handle->das, target);
+      return;
+    }
+#endif
+    sdma_anvil::quiet(*handle);
+  }
 
   // Device-side copy with optional wavefront-affine channel spreading.
   //
@@ -87,13 +117,29 @@ class SdmaImpl {
       // drains stores to GL0 without flushing to GL2.  Agent scope is sufficient
       // because SDMA probes GL2 via the coherence protocol on the same die.
       __builtin_amdgcn_fence(__ATOMIC_RELEASE, "agent");
-      sdma_anvil::put(*handle, dst, src, size);
+#if defined(USE_DAS)
+      if (dasHandles) {
+        uint64_t seq = 0;
+        sdma_anvil::put_das(handle->das, dst, src, size, &seq);
+        if constexpr (is_blocking(Kind)) {
+          sdma_anvil::wait_das(handle->das, seq);
+        } else {
+          // Concurrent producers can finish publishing in reverse order.
+          __hip_atomic_fetch_max(&dasSequence[idx], seq, __ATOMIC_RELEASE,
+                                 __HIP_MEMORY_SCOPE_AGENT);
+        }
+      } else
+#endif
+      {
+        sdma_anvil::put(*handle, dst, src, size);
+        if constexpr (is_blocking(Kind)) handle->quietAll();
+      }
       // Mark (local_pe, effective_channel) dirty so sdmaQuiet drains the right
       // channel.  Blocking copies drain inline via quietAll, so the dirty bit
       // is unnecessary and would only cause a redundant poll in a later fence.
       if constexpr (!is_blocking(Kind)) {
         uint64_t bit = 1ULL << (local_pe * numChannels + effective_channel);
-        __hip_atomic_fetch_or(&sdmaDirty, bit, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
+        __hip_atomic_fetch_or(&sdmaDirty, bit, __ATOMIC_RELEASE, __HIP_MEMORY_SCOPE_AGENT);
       }
     }
     return handle;
@@ -108,14 +154,13 @@ class SdmaImpl {
     // Build mask covering all channels for this PE.
     uint64_t pe_mask = ((1ULL << numChannels) - 1) << (local_pe * numChannels);
     uint64_t was_dirty = __hip_atomic_fetch_and(&sdmaDirty, ~pe_mask,
-                                                __ATOMIC_RELAXED,
+                                                __ATOMIC_ACQUIRE,
                                                 __HIP_MEMORY_SCOPE_AGENT) & pe_mask;
     if (!was_dirty) return;
     // Drain only the channels that were marked dirty.
     for (int ch = 0; ch < numChannels; ch++) {
       if (was_dirty & (1ULL << (local_pe * numChannels + ch))) {
-        sdma_anvil::SdmaQueueDeviceHandle* handle = deviceHandles_d[local_pe * numChannels + ch];
-        if (handle != nullptr) sdma_anvil::quiet(*handle);
+        waitChannel(local_pe * numChannels + ch);
       }
     }
   }
@@ -124,14 +169,11 @@ class SdmaImpl {
   // Iterates the sdmaDirty bitmask where each set bit corresponds to a
   // (pe, channel) pair that has a pending SDMA op.
   __device__ void sdmaQuietAll() {
-    uint64_t dirty = __hip_atomic_exchange(&sdmaDirty, 0ULL, __ATOMIC_RELAXED,
+    uint64_t dirty = __hip_atomic_exchange(&sdmaDirty, 0ULL, __ATOMIC_ACQUIRE,
                                            __HIP_MEMORY_SCOPE_AGENT);
     while (dirty) {
       int bit = __builtin_ffsll(dirty) - 1;  // bit = pe * numChannels + ch
-      sdma_anvil::SdmaQueueDeviceHandle* handle = deviceHandles_d[bit];
-      if (handle != nullptr) {
-        sdma_anvil::quiet(*handle);
-      }
+      waitChannel(bit);
       dirty &= ~(1ULL << bit);
     }
   }

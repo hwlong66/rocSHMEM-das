@@ -30,6 +30,9 @@
 
 #if defined(USE_SDMA)
 #include "sdma/anvil.hpp"
+#if defined(USE_DAS)
+#include "sdma/sdma_policy_das.hpp"
+#endif
 #endif
 
 namespace rocshmem {
@@ -54,7 +57,7 @@ __host__ void SdmaImpl::sdmaHostInit(int pe, int num_pes, int rank) {
     return;
   }
 
-  LOG_INFO("SDMA init with threshold=%zu, channels=%d, local_size=%d",
+  LOG_INFO("SDMA init with threshold=%zu, configured_channels=%d, local_size=%d",
            sdmaThreshold, numChannels, shm_size);
 
   // Initialize the Anvil library
@@ -64,6 +67,9 @@ __host__ void SdmaImpl::sdmaHostInit(int pe, int num_pes, int rank) {
   int deviceId;
   CHECK_HIP(hipGetDevice(&deviceId));
 
+#if defined(USE_DAS)
+  if (sdmaHostInit_das(*this, deviceId)) return;
+#endif
   // Create SDMA connections to all local PEs including self
   for (int i = 0; i < shm_size; i++) {
     if (i != deviceId) {
@@ -103,6 +109,9 @@ __host__ void SdmaImpl::sdmaHostStop() {
     CHECK_HIP(hipFree(deviceHandles_d));
     deviceHandles_d = nullptr;
   }
+#if defined(USE_DAS)
+  if (dasHandles) return sdmaHostStop_das(*this);
+#endif
   sdma_anvil::anvil.disconnect();
 }
 

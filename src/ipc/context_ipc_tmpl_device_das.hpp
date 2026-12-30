@@ -496,15 +496,23 @@ __device__ void IPCContext::alltoall_linear_thread_puts_das(rocshmem_team_t team
   if (elem_count < 0) elem_count = nelems;
 
   int tid = get_flat_block_id();
-  int step_size = min(get_flat_block_size(), WF_SIZE);
+  const int step_size = get_flat_block_size();
+  const bool parallel_self = sizeof(T) * elem_count >= 512;
 //  printf("my_pe=%d\ttid=%d, pSync=%p, tnpes=%d, tmype=%d, offset=%lu, step=%d\n", my_pe_in_team, tid, pSync, pe_size, my_pe_in_team, alltoall_pSync_offset, step_size);
 
   // Have each PE put their designated data to the other PEs
   for (int j = tid; j < pe_size; j += step_size) {
+    if (parallel_self && j == my_pe_in_team) continue;
     int dest_pe = team_obj->get_pe_in_world(j);
     put_nbi(
       &dst[my_pe_in_team * nelems + elem_offset],
       &src[j * nelems + elem_offset], elem_count, dest_pe);
+  }
+  if (parallel_self) {
+    const size_t offset = size_t(my_pe_in_team) * nelems + elem_offset;
+    put_nbi_wg(dst + offset, src + offset, elem_count,
+               team_obj->get_pe_in_world(my_pe_in_team));
+    __syncthreads();
   }
   for (int j = tid; j < pe_size; j += step_size) {
     int dest_pe = team_obj->get_pe_in_world(j);
