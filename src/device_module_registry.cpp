@@ -48,8 +48,6 @@ struct DeviceStateSnapshot {
   rocshmem_team_t team_world{};
   rocshmem_team_t team_shared{};
   constmem_t constmem_values{};
-  Backend *backend{};
-  struct logd_constants log_values{};
   bool valid{false};
 };
 
@@ -64,8 +62,6 @@ void apply_snapshot(const DeviceModuleSetters *module,
   module->set_team_world(snapshot.team_world);
   module->set_team_shared(snapshot.team_shared);
   module->set_constmem(&snapshot.constmem_values);
-  module->set_backend(snapshot.backend);
-  module->set_log(&snapshot.log_values);
 }
 }  // namespace
 
@@ -111,12 +107,6 @@ void sync_device_modules() {
   CHECK_HIP(hipMemcpyFromSymbol(&snapshot.constmem_values,
                                 HIP_SYMBOL(constmem),
                                 sizeof(snapshot.constmem_values)));
-  CHECK_HIP(hipMemcpyFromSymbol(&snapshot.backend,
-                                HIP_SYMBOL(device_backend_proxy),
-                                sizeof(snapshot.backend)));
-  CHECK_HIP(hipMemcpyFromSymbol(&snapshot.log_values,
-                                HIP_SYMBOL(logd_constants),
-                                sizeof(snapshot.log_values)));
   snapshot.valid = true;
 
   std::vector<const DeviceModuleSetters *> modules;

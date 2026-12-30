@@ -31,10 +31,8 @@ namespace rocshmem {
 __device__ rocshmem_ctx_t
 __attribute__((visibility("default"))) ROCSHMEM_CTX_DEFAULT{};
 __constant__ rocshmem_ctx_t* rocshmem_ctx_array;
-__constant__ Backend* device_backend_proxy;
 __constant__ constmem_t constmem;
 __constant__ rocshmem_ctx_t ROCSHMEM_CTX_INVALID = {nullptr, nullptr};
-__constant__ struct logd_constants logd_constants;
 namespace device {
 extern "C" __constant__ rocshmem_team_t
 __attribute__((visibility("default"))) ROCSHMEM_TEAM_WORLD = nullptr;
@@ -61,19 +59,12 @@ void set_team_shared(rocshmem_team_t value) {
 void set_constmem(const constmem_t* value) {
   CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(constmem), value, sizeof(*value)));
 }
-void set_backend(Backend* value) {
-  CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(device_backend_proxy), &value,
-                              sizeof(value)));
-}
-void set_log(const struct logd_constants* value) {
-  CHECK_HIP(hipMemcpyToSymbol(HIP_SYMBOL(logd_constants), value, sizeof(*value)));
-}
 
 // Callback table exported to the process-wide registry.  Keeping the table
 // module-local preserves the association between a callback and its HIP symbol
 // tokens.
 const DeviceModuleSetters setters{set_ctx, set_team_world, set_team_shared,
-                                  set_constmem, set_backend, set_log};
+                                  set_constmem};
 
 // Register this module during ELF/static initialization, before rocSHMEM's
 // runtime initialization calls sync_device_modules().
