@@ -473,10 +473,17 @@ __device__ void IPCContext::alltoall_linear_wg_das(rocshmem_team_t team, T *dst,
     }
   }
 
-  /* internal_sync_wg has threadfence_system */
-  //  if (is_thread_zero_in_block()) {
-  //    quiet();
-  //  }
+#if defined(USE_SDMA)
+  // Each wave completes its own SDMA submissions before the block publishes
+  // arrival at the collective barrier. GPU stores still use the barrier below.
+  if (ipcImpl_.sdmaImpl_.sdmaEnabled) {
+    __builtin_amdgcn_wave_barrier();
+    for (int j = wf_id; j < pe_size; j += wf_count) {
+      fence(team_obj->get_pe_in_world(j));
+    }
+    __builtin_amdgcn_wave_barrier();
+  }
+#endif
 
   // wait until everyone has obtained their designated data
   internal_sync_wg(constmem.my_pe, pe_start, stride, pe_size, pSync);
@@ -534,13 +541,15 @@ template <typename T>
 __device__ void IPCContext::alltoall_wg_das(rocshmem_team_t team, T *dst,
                                      const T *src, int nelems,
                                      int elem_offset, int elem_count) {
-  // Normalize: elem_count == -1 means "process the full [0, nelems) range".
   if (elem_count < 0) elem_count = nelems;
 #if defined(USE_SDMA)
-  if (sizeof(T) * elem_count < 512 || ipcImpl_.sdmaImpl_.sdmaEnabled)
-#else
-  if (sizeof(T) * elem_count < 512)
+  const size_t bytes = size_t(elem_count) * sizeof(T);
+  if (ipcImpl_.sdmaImpl_.sdmaEnabled && bytes >= ipcImpl_.sdmaImpl_.sdmaThreshold) {
+    alltoall_linear_wg_das(team, dst, src, nelems, elem_offset, elem_count);
+    return;
+  }
 #endif
+  if (sizeof(T) * size_t(elem_count) < 512)
     alltoall_linear_thread_puts_das(team, dst, src, nelems, elem_offset, elem_count);
   else
     alltoall_linear_wg_das(team, dst, src, nelems, elem_offset, elem_count);

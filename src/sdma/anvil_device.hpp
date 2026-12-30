@@ -40,6 +40,11 @@
 #include "sdma_pkt_struct.h"
 #include "sdma_pkt_struct_mi4.h"
 
+#include "rocshmem/rocshmem_config.h"
+#if defined(USE_DAS)
+#include "anvil_device_das.hpp"
+#endif
+
 namespace sdma_anvil {
 
 
@@ -367,6 +372,9 @@ struct SdmaQueueDeviceHandle {
 
   // Spin-poll rptr until HW has consumed all submitted packets
   __device__ __forceinline__ void quietAll() {
+#if defined(USE_DAS)
+    if (das.slots) return quiet_das(das);
+#endif
     // One agent-scope load to read maxWritePtr set by a potentially different CU.
     // Held in a register for the loop — it does not need updated during quietAll.
     uint64_t target = hip_scoped::atomicLoad(&maxWritePtr, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_AGENT);
@@ -401,6 +409,9 @@ struct SdmaQueueDeviceHandle {
  public:
 #endif  // __HIPCC__ || __CUDACC__
 
+#if defined(USE_DAS)
+  DasQueue das{};
+#endif
   // Queue resources
   uint32_t* queueBuf;
   HSAuint64* rptr;
@@ -558,11 +569,17 @@ __device__ __forceinline__ void put_signal_counter_impl(QueueHandle& handle, voi
 
 __device__ __forceinline__ void put(SdmaQueueDeviceHandle& handle, void* dst, void* src,
                                     size_t size) {
+#if defined(USE_DAS)
+  if (handle.das.slots) return put_das(handle.das, dst, src, size);
+#endif
   put_signal_counter_impl<true, false, false>(handle, dst, src, size, nullptr, nullptr);
 }
 
 __device__ __forceinline__ void put(SdmaQueueSingleProducerDeviceHandle& handle, void* dst,
                                     void* src, size_t size) {
+#if defined(USE_DAS)
+  if (handle.das.slots) return put_das(handle.das, dst, src, size);
+#endif
   put_signal_counter_impl<true, false, false>(handle, dst, src, size, nullptr, nullptr);
 }
 

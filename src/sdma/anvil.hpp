@@ -79,6 +79,7 @@ class AnvilLib {
 
  public:
   void init();
+  hsa_agent_t getHipGpuAgent(int hipDeviceId) const;
   bool connect(int srcDeviceId, int dstDeviceId, int numChannels = 1);
   void disconnect();
   SdmaQueue* getSdmaQueue(int srcDeviceId, int dstDeviceId, int channel_idx = 0);
@@ -114,7 +115,6 @@ class AnvilLib {
   uint32_t numSdmaEnginesTotal_{0};
 
   void buildGpuAgentMap();
-  hsa_agent_t getHipGpuAgent(int hipDeviceId) const;
   void querySdmaEngineCounts();
   int getOamId(int deviceId);
   int getSdmaEngineIdFromOamMap(int srcDeviceId, int dstDeviceId);

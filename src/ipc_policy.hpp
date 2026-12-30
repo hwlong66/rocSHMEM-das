@@ -399,10 +399,9 @@ class IpcSdmaImpl : public IpcOnImpl {
 
   template <MemcpyKind Kind = MemcpyKind::Put>
   __device__ void ipcCopy(void *dst, void *src, size_t size, int local_pe) {
-    if (sdmaImpl_.sdmaEnabled && size >= sdmaImpl_.sdmaThreshold) {
+    if (sdmaImpl_.useSdma<Kind>(size, local_pe)) {
       auto* handle = sdmaImpl_.sdmaCopy<Kind>(dst, src, size, local_pe);
       assert(nullptr != handle /* Assuming sdma is available to all pes uniformly */);
-      if constexpr (is_blocking(Kind)) handle->quietAll();
       return;
     }
     memcpy_lane<Kind>(dst, src, size);
@@ -410,12 +409,11 @@ class IpcSdmaImpl : public IpcOnImpl {
 
   template <MemcpyKind Kind = MemcpyKind::Put>
   __device__ void ipcCopy_wg(void *dst, void *src, size_t size, int local_pe) {
-    if (sdmaImpl_.sdmaEnabled && size >= sdmaImpl_.sdmaThreshold) {
+    if (sdmaImpl_.useSdma<Kind>(size, local_pe)) {
       sdma_anvil::SdmaQueueDeviceHandle* handle = nullptr;
       if (is_thread_zero_in_block()) {
         handle = sdmaImpl_.sdmaCopy<Kind>(dst, src, size, local_pe);
         assert(nullptr != handle /* Assuming sdma is available to all pes uniformly */);
-        if constexpr (is_blocking(Kind)) handle->quietAll();
       }
       return;
     }
@@ -424,12 +422,11 @@ class IpcSdmaImpl : public IpcOnImpl {
 
   template <MemcpyKind Kind = MemcpyKind::Put>
   __device__ void ipcCopy_wave(void *dst, void *src, size_t size, int local_pe) {
-    if (sdmaImpl_.sdmaEnabled && size >= sdmaImpl_.sdmaThreshold) {
+    if (sdmaImpl_.useSdma<Kind>(size, local_pe)) {
       sdma_anvil::SdmaQueueDeviceHandle* handle = nullptr;
       if (is_thread_zero_in_wave()) {
         handle = sdmaImpl_.sdmaCopy<Kind>(dst, src, size, local_pe);
         assert(nullptr != handle /* Assuming sdma is available to all pes uniformly */);
-        if constexpr (is_blocking(Kind)) handle->quietAll();
       }
       return;
     }
@@ -439,9 +436,7 @@ class IpcSdmaImpl : public IpcOnImpl {
   template <detail::atomic::rocshmem_memory_scope scope = detail::atomic::memory_scope_system,
             detail::atomic::rocshmem_memory_order order = detail::atomic::memory_order_release>
   __device__ __forceinline__ void ipcFence() {
-    if (sdmaImpl_.sdmaEnabled &&
-        __hip_atomic_load(&sdmaImpl_.sdmaDirty, __ATOMIC_RELAXED,
-                          __HIP_MEMORY_SCOPE_AGENT) != 0)
+    if (sdmaImpl_.sdmaEnabled)
       sdmaImpl_.sdmaQuietAll();
     detail::atomic::threadfence<scope, order>();
   }
@@ -449,33 +444,21 @@ class IpcSdmaImpl : public IpcOnImpl {
   template <detail::atomic::rocshmem_memory_scope scope = detail::atomic::memory_scope_system,
             detail::atomic::rocshmem_memory_order order = detail::atomic::memory_order_release>
   __device__ __forceinline__ void ipcFence(int local_pe) {
-    if (sdmaImpl_.sdmaEnabled) {
-      uint64_t pe_mask = ((1ULL << sdmaImpl_.numChannels) - 1) <<
-                         (local_pe * sdmaImpl_.numChannels);
-      if (__hip_atomic_load(&sdmaImpl_.sdmaDirty, __ATOMIC_RELAXED,
-                            __HIP_MEMORY_SCOPE_AGENT) & pe_mask)
-        sdmaImpl_.sdmaQuiet(local_pe);
-    }
+    if (sdmaImpl_.sdmaEnabled)
+      sdmaImpl_.sdmaQuiet(local_pe);
     detail::atomic::threadfence<scope, order>();
   }
 
   __device__ void ipcQuiet() {
-    if (sdmaImpl_.sdmaEnabled &&
-        __hip_atomic_load(&sdmaImpl_.sdmaDirty, __ATOMIC_RELAXED,
-                          __HIP_MEMORY_SCOPE_AGENT) != 0)
+    if (sdmaImpl_.sdmaEnabled)
       sdmaImpl_.sdmaQuietAll();
     detail::atomic::threadfence<detail::atomic::memory_scope_system,
                                 detail::atomic::memory_order_acq_rel>();
   }
 
   __device__ void ipcQuiet(int local_pe) {
-    if (sdmaImpl_.sdmaEnabled) {
-      uint64_t pe_mask = ((1ULL << sdmaImpl_.numChannels) - 1) <<
-                         (local_pe * sdmaImpl_.numChannels);
-      if (__hip_atomic_load(&sdmaImpl_.sdmaDirty, __ATOMIC_RELAXED,
-                            __HIP_MEMORY_SCOPE_AGENT) & pe_mask)
-        sdmaImpl_.sdmaQuiet(local_pe);
-    }
+    if (sdmaImpl_.sdmaEnabled)
+      sdmaImpl_.sdmaQuiet(local_pe);
     detail::atomic::threadfence<detail::atomic::memory_scope_system,
                                 detail::atomic::memory_order_acq_rel>();
   }
