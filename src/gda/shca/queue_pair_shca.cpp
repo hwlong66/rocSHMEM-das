@@ -396,6 +396,24 @@ __device__ uint64_t QueuePairSHCA::post_wqe_amo_single(
   return result;
 }
 
+__device__ bool QueuePairSHCA::poll_cq_once(uint64_t target) {
+  // Already reclaimed (including target zero). The slot may have been reused.
+  if (__hip_atomic_load(&quiet_completed, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT) >= target) {
+    return true;
+  }
+
+  // Regular WQEs request one ordered CQE each. Observe the last one in the
+  // snapshot without consuming it, so lanes sharing this QP can poll independently.
+  const uint64_t index = target - 1;
+  const volatile shca_cqe64 *cqe = &cq_buf[index % cq_cnt];
+  const uint8_t status = cqe->own_se_op;
+  const uint8_t owner = (index >> cq_log_cnt) & 1;
+  if ((status & 1) == owner || (status >> 4) == SHCA_CQE_INVALID) return false;
+
+  check_cqe_error(cqe, status >> 4, index);
+  return true;
+}
+
 __device__ void QueuePairSHCA::quiet_single() {
   quiet_internal();
 }

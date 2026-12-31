@@ -65,6 +65,11 @@ class QueuePairSHCA : public QueuePairDevice<QueuePairSHCA> {
 
   __device__ void quiet_single();
 
+  __device__ __forceinline__ uint64_t cq_target() {
+    return __hip_atomic_load(&quiet_posted, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_AGENT);
+  }
+
+  __device__ bool poll_cq_once(uint64_t target);
 
   __device__ void quiet_dp_single_lane();
   __device__ void post_wqe_rma_dp_single_lane(int32_t size, uintptr_t laddr,

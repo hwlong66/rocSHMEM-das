@@ -531,6 +531,10 @@ __device__ __forceinline__ uint64_t QueuePairMux::cq_target() {
   case GDAProvider::MLX5:
     return qp.mlx5.cq_target();
 #endif
+#if defined(GDA_SHCA)
+  case GDAProvider::SHCA:
+    return qp.shca.cq_target();
+#endif
   default:
     invalid_provider();
   }
@@ -549,6 +553,10 @@ __device__ __forceinline__ bool QueuePairMux::poll_cq_once(uint64_t target) {
 #if defined(GDA_MLX5)
   case GDAProvider::MLX5:
     return qp.mlx5.poll_cq_once(target);
+#endif
+#if defined(GDA_SHCA)
+  case GDAProvider::SHCA:
+    return qp.shca.poll_cq_once(target);
 #endif
   default:
     invalid_provider();
