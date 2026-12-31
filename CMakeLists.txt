@@ -207,6 +207,9 @@ if(NOT ROCSHMEM_MAX_BLOCK_THREADS STREQUAL "")
   add_compile_options(
     "--gpu-max-threads-per-block=${ROCSHMEM_MAX_BLOCK_THREADS}"
   )
+  add_compile_definitions(
+    ROCSHMEM_MAX_BLOCK_THREADS=${ROCSHMEM_MAX_BLOCK_THREADS}
+  )
 endif()
 
 find_package(ROCM PATHS ${ROCM_PATH})

@@ -144,8 +144,8 @@ template <typename T>
 void WaveDpPrimitiveTester<T>::verifyResults(size_t size) {
   if (args.myid == check_id) {
     size_t buf_size = size * args.num_wgs * num_warps;
-    size_t verify_wg_size = std::min((size_t) 1024, buf_size);
-    size_t verify_num_wgs = buf_size / verify_wg_size;
+    size_t verify_wg_size = verification_block_size(buf_size);
+    size_t verify_num_wgs = (buf_size + verify_wg_size - 1) / verify_wg_size;
 
     hipLaunchKernelGGL(verify_results_kernel, verify_num_wgs, verify_wg_size, 0, stream,
                        source, dest, buf_size, verification_error);

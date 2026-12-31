@@ -292,6 +292,37 @@ Tester::~Tester() {
   CHECK_HIP(hipFree(verification_error));
 }
 
+// Resolve the launch size before testers allocate buffers and count waves.
+static void adjust_workgroup_size(TesterArguments& args, unsigned max_block_threads) {
+  size_t requested_threads = args.wg_size;
+  if (args.num_wf > 0) {
+    int device_id;
+    hipDeviceProp_t props;
+    CHECK_HIP(hipGetDevice(&device_id));
+    CHECK_HIP(hipGetDeviceProperties(&props, device_id));
+
+    const unsigned wave_size = props.warpSize;
+    requested_threads = static_cast<size_t>(wave_size) * args.num_wf;
+    args.num_wf = std::min<unsigned>(args.num_wf, max_block_threads / wave_size);
+    if (args.num_wf == 0) {
+      if (args.myid == 0) {
+        std::cerr << "ROCSHMEM_MAX_BLOCK_THREADS=" << max_block_threads
+                  << " is too small for one wave of " << wave_size << " threads." << std::endl;
+      }
+      std::exit(EXIT_FAILURE);
+    }
+    args.wg_size = wave_size * args.num_wf;
+  } else {
+    args.wg_size = std::min(args.wg_size, max_block_threads);
+  }
+
+  if (args.myid == 0 && requested_threads > args.wg_size) {
+    std::cerr << "Warning: reducing workgroup size from " << requested_threads << " to "
+              << args.wg_size << " threads (ROCSHMEM_MAX_BLOCK_THREADS=" << max_block_threads
+              << ")." << std::endl;
+  }
+}
+
 // Break out of the enclosing switch after registering the single tester.
 #define PUSH_SINGLE_TESTER_BREAK(...)   \
   if (args.single_instance) {           \
@@ -307,13 +338,7 @@ std::vector<Tester*> Tester::create(TesterArguments args) {
   BackendType backend_type = rocshmem_query_backend_type();
   TestType type            = (TestType)args.algorithm;
 
-  if (args.num_wf > 0) {
-    int device_id;
-    hipDeviceProp_t props;
-    CHECK_HIP(hipGetDevice(&device_id));
-    CHECK_HIP(hipGetDeviceProperties(&props, device_id));
-    args.wg_size = props.warpSize * args.num_wf;
-  }
+  adjust_workgroup_size(args, max_block_threads);
 
   switch (type) {
   case InitTestType:

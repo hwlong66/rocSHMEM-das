@@ -143,7 +143,7 @@ void QpPutNbiTester::verifyResults(size_t size) {
 
   size_t check_bytes  = size * batch_size;
   *verification_error = false;
-  size_t block        = std::min((size_t)1024, check_bytes);
+  size_t block        = verification_block_size(check_bytes);
   size_t grid         = (check_bytes + block - 1) / block;
   hipLaunchKernelGGL(rocshmem::verify_results_kernel_char, grid, block, 0, stream, r_buf,
                      check_bytes, check_bytes, 1, 1, 0, 1, verification_error);

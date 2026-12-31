@@ -252,7 +252,7 @@ void PrimitiveTester::verifyResults(size_t size) {
     size_t buf_bytes      = size * batch_size;
     size_t concurrency    = args.wg_size * args.num_wgs;
     size_t total          = size * verify_iters * concurrency;
-    size_t verify_wg_size = std::min((size_t)1024, total);
+    size_t verify_wg_size = verification_block_size(total);
     size_t verify_num_wgs = (total + verify_wg_size - 1) / verify_wg_size;
 
     hipLaunchKernelGGL(verify_results_kernel_char, verify_num_wgs, verify_wg_size, 0, stream, dest,

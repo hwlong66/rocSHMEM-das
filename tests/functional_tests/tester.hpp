@@ -283,6 +283,18 @@ class Tester {
   void free_test_buffer(void* buffer, enum UserBufType user_buf_type = USER_BUF_TYPE_HEAP);
 
  protected:
+#ifdef ROCSHMEM_MAX_BLOCK_THREADS
+  static_assert(ROCSHMEM_MAX_BLOCK_THREADS > 0, "ROCSHMEM_MAX_BLOCK_THREADS must be positive");
+  static constexpr unsigned max_block_threads = ROCSHMEM_MAX_BLOCK_THREADS;
+#else
+  // Default to 1024 threads when no block limit is configured.
+  static constexpr unsigned max_block_threads = 1024;
+#endif
+
+  static constexpr size_t verification_block_size(size_t count) {
+    return std::min<size_t>(count, std::min(1024u, max_block_threads));
+  }
+
   virtual void resetBuffers(uint64_t size) = 0;
 
   virtual void preLaunchKernel() {}
