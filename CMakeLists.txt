@@ -223,7 +223,13 @@ include(ROCMCheckTargetIds)
 
 rocm_setup_version(VERSION ${VERSION_STRING})
 
+# HIP captures GPU_TARGETS on first load, before we filter and validate them.
+# Pass a generator expression so HIP uses the final list at generation time.
+include(cmake/DeviceArchitectures.cmake)
+rocshmem_defer_gpu_targets()
 find_package(hip REQUIRED)
+# Restore the original request for the target selection logic below.
+rocshmem_restore_gpu_targets()
 
 #############################################################################
 # DETECT POD CAPABILITY
@@ -281,9 +287,7 @@ endif()
 #############################################################################
 include(cmake/rocm_local_targets.cmake)
 
-set(DEFAULT_GPUS
-    gfx936;
-    gfx938)
+set(DEFAULT_GPUS ${ROCSHMEM_SUPPORTED_GPU_ARCHS})
 
 #if(${ROCM_MAJOR_VERSION} GREATER 6)
 #  list(APPEND DEFAULT_GPUS gfx950)
@@ -336,6 +340,8 @@ else()
       "GPU_TARGETS as requested, before ASAN normalisation and validation")
 endif()
 
+rocshmem_filter_gpu_targets(GPU_TARGETS)
+
 if(ASAN)
   if(GPU_TARGETS)
      rocshmem_asan_adjust_gpu_targets(GPU_TARGETS ${GPU_TARGETS})
@@ -383,6 +389,10 @@ set(GPU_TARGETS "${SUPPORTED_GPUS}" CACHE STRING "GPU architectures to compile f
 set(ROCSHMEM_GPU_TARGETS_DERIVED "${GPU_TARGETS}" CACHE INTERNAL
     "Last value written to GPU_TARGETS above, so the next configure can tell a user edit from this project's own output")
 
+if(NOT SUPPORTED_GPUS)
+  message(FATAL_ERROR "No GPU targets passed compiler validation: ${_requested_gpus}")
+endif()
+set_property(TARGET rocshmem_arch PROPERTY GPU_TARGETS_SELECTED "${GPU_TARGETS}")
 message(STATUS "Compiling for ${GPU_TARGETS}")
 
 ###############################################################################

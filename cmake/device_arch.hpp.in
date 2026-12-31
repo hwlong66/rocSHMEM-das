@@ -5,7 +5,7 @@
 #define LIBRARY_SRC_DEVICE_ARCH_HPP_
 
 // Identify supported GPU targets for architecture-specific code.
-#if defined(__gfx936__) || defined(__gfx938__)
+#if @ROCSHMEM_HYGON_ARCH_CONDITION@
 #define ROCSHMEM_ARCH_HYGON 1
 #else
 #define ROCSHMEM_ARCH_HYGON 0
